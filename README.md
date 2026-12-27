@@ -1,116 +1,135 @@
 # sqlvouch
 
-**sqlvouch checks your SQL before your code runs.** PostgreSQL first, more databases planned.
+**sqlvouch checks the SQL in your Python code before the code runs.**
 
-**Status: getting ready for the first release, 0.1.** It is not on PyPI yet, so the install command below does not work until then.
+[![CI](https://github.com/parasjain-fde/sqlvouch/actions/workflows/ci.yml/badge.svg)](https://github.com/parasjain-fde/sqlvouch/actions/workflows/ci.yml)
+[![Python 3.9 to 3.14](https://img.shields.io/badge/python-3.9%20to%203.14-3776ab)](https://github.com/parasjain-fde/sqlvouch/blob/main/pyproject.toml)
+[![Tested on PostgreSQL 16 and 18](https://img.shields.io/badge/PostgreSQL-16%20and%2018-4169e1)](https://github.com/parasjain-fde/sqlvouch/blob/main/.github/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f)](https://github.com/parasjain-fde/sqlvouch/blob/main/LICENSE)
 
-## Install
+> **Status:** version 0.1 is being prepared. It is not on PyPI yet, so `pip install sqlvouch` does not work until then.
+
+## The problem
+
+To Python, a query is just text. A misspelled column or a missing value stays hidden until that line runs, which may be in front of a user.
+
+This function looks fine, but the column is called `total`, not `totl`:
+
+```python
+import psycopg
+
+
+def large_orders(conn: psycopg.Connection, minimum: int):
+    return conn.execute(
+        "SELECT id, totl FROM orders WHERE total > %s", (minimum,)
+    ).fetchall()
+```
+
+`sqlvouch check` finds it without running your code or your query:
+
+```text
+orders.py:6  column "totl" does not exist. Did you mean "total"?
+
+Checked against PostgreSQL 16.16, database "app". No query was run.
+Result: 0 passed, 0 partly checked, 1 failed, 0 unchecked, 0 ignored, 0 warnings.
+Skipped and not listed: 0 execute/fetch calls that do not look like SQL.
+```
+
+## How it works
+
+![sqlvouch reads your Python files, PostgreSQL prepares each query without running it, and you get a report](https://raw.githubusercontent.com/parasjain-fde/sqlvouch/main/docs/workflow.png)
+
+1. sqlvouch reads your `.py` files and finds the SQL in psycopg 3 and asyncpg calls. It never imports or runs your code.
+2. It asks your development database to **prepare** each query. PostgreSQL then checks the query against your real tables, but does not run it.
+3. You get one report with the problems it found, each with its file and line. Queries it found but could not check are listed too.
+
+## Quick start
+
+You need Python 3.9 or newer, and a PostgreSQL development or test database that contains your tables.
+
+**1. Install it** (once it is on PyPI):
+
 ```
 pip install sqlvouch
 ```
-You need Python 3.9 or newer, and a PostgreSQL development or test database with your tables in it. sqlvouch is tested on PostgreSQL 16 and 18.
 
-## Check your code
-Set the address of a development or test database, then run the check in your project folder:
+**2. Say which database to check against.**
 
 ```
-$env:DATABASE_URL = "postgresql://user@localhost/app"     # PowerShell
-export DATABASE_URL="postgresql://user@localhost/app"     # macOS, Linux
+# macOS, Linux
+export DATABASE_URL="postgresql://user@localhost/app"
+
+# Windows PowerShell
+$env:DATABASE_URL = "postgresql://user@localhost/app"
+```
+
+Does your database need a password? Keep it out of this address: see [Passwords](https://github.com/parasjain-fde/sqlvouch/blob/main/docs/passwords.md).
+
+**3. Run the check** in your project folder:
+
+```
 sqlvouch check
 ```
 
-It reads the SQL in your Python files (psycopg 3 and asyncpg) and asks PostgreSQL to prepare each query. It never runs them. Add `--format json` for machine-readable results, or `# sqlvouch: ignore` to silence a line. To skip more folders, add this to `pyproject.toml`:
+The exit code is 1 if a query has an error, so it can also stop a build.
 
-```
-[tool.sqlvouch]
-exclude = ["old", "scripts/tmp"]
-```
+## What it finds
 
-### If your database needs a password
-**Never write the password into a file of your project,** and leave it out of `DATABASE_URL`. Such files often end up in Git, where others can read them. Use one of these instead:
+| Mistake | What sqlvouch prints |
+|---|---|
+| Misspelled table | `table "ordres" does not exist. Did you mean "orders"?` |
+| Wrong number of values | `the query needs 2 values, but 1 is passed` |
+| Broken SQL | `syntax error at or near "orders"` |
+| Wrong type of value | `:user_id is str, but the query needs integer` |
+| `DELETE` or `UPDATE` without `WHERE` | `warning: DELETE has no WHERE, so it deletes every row` |
+| Result that does not fit your dataclass (only for `fetch_one` or `fetch_all` with `returns=`) | `column "email" can be empty, but User.email does not allow None` |
 
-**1. `PGPASSWORD`, for one terminal window.** These commands ask for the password, so it is not kept in your command history:
-```
-$env:PGPASSWORD = [System.Net.NetworkCredential]::new("", (Read-Host "Password" -AsSecureString)).Password     # PowerShell
-read -rs PGPASSWORD; export PGPASSWORD     # macOS, Linux: type it and press Enter, nothing is shown
-```
+The code behind each message is in [Checking your code](https://github.com/parasjain-fde/sqlvouch/blob/main/docs/checking.md).
 
-**2. A password file in your own user folder,** so you do not have to type it each time. It has one line for each database:
-```
-localhost:5432:app:user:your-password
-```
-- Windows: `%APPDATA%\postgresql\pgpass.conf`
-- macOS, Linux: `~/.pgpass`. Run `chmod 600 ~/.pgpass`, or PostgreSQL ignores the file.
-- Write the host the same way as in `DATABASE_URL`: `localhost` and `127.0.0.1` do not match each other.
+## Optional helpers
 
-On a build server, keep the password in its secret store and pass it as `PGPASSWORD`.
+The check works on the code you already have. If you like, sqlvouch also has three small functions for psycopg 3, with named values and typed results:
 
-## The helpers (optional)
 ```python
-from sqlvouch import execute, fetch_all, fetch_one
+from sqlvouch import fetch_one
+
 
 def get_user(conn, user_id: int):
     return fetch_one(conn, "SELECT id, name FROM users WHERE id = :user_id", user_id=user_id)
 ```
-- `conn` is your own psycopg 3 connection (not async). The helpers never open, commit or close it.
-- `fetch_one` returns a dict or `None`, `fetch_all` a list of dicts, `execute` the number of rows changed.
-- Write values as `:name`. A plain `%` needs no doubling. `:returns` is the only name you cannot use.
-- `sqlvouch check` also compares the types of your values with the database, when it can see them: `user_id: int` above.
 
-**Some errors come after the statement has run.** These mistakes only show in the result, so an `UPDATE ... RETURNING` has already changed rows when `ResultError` is raised:
-- `fetch_one` matches more than one row;
-- two result columns have the same name;
-- `fetch_one` or `fetch_all` is used on a statement that returns no rows;
-- the result does not fit `returns=` (see below).
+See [Helpers](https://github.com/parasjain-fde/sqlvouch/blob/main/docs/helpers.md).
 
-The changes are not saved until you commit, so `conn.rollback()` undoes them. In autocommit mode they are saved at once. The error message says which one applies. `sqlvouch check` finds most of these before your code runs, but not `fetch_one` matching several rows, which depends on your data.
+## What a passing check does not prove
 
-## Check what comes back (optional)
-```python
-@dataclass
-class User:
-    id: int
-    name: str
-    email: Optional[str]
-
-user = fetch_one(conn, "SELECT id, name, email FROM users WHERE id = :id", returns=User, id=5)
-total = fetch_one(conn, "SELECT count(*) FROM users", returns=int)
-```
-- `sqlvouch check` compares the column names, their types, and whether a column can be empty. It says "partly checked" when it is not sure, for example for a view, a calculation, or a dataclass with an unusual base class.
-- Columns are matched by name. A field with a default may be missing from the query.
-- `numeric` columns arrive as `Decimal`, not `float`.
-- When your code runs, a `None` for a field that does not allow it raises `ResultError`. Other type mistakes are only found by `sqlvouch check`. On Python 3.9, write `Optional[str]`: a field written as `str | None` cannot be read there, so it is not checked.
-- **`None` can mean two things** with a single type: `fetch_one(conn, "SELECT email ...", returns=str)` gives `None` when there is no such user, and also when the user has no email. Use a dataclass to tell them apart.
-
-## What a passing check will not prove
-- **That your app has permission to run the query.** PostgreSQL checks table permissions when a query runs, not when it is prepared, and sqlvouch never runs your query.
-- **That the query is safe or does what you meant.** A `DELETE` with a wrong but valid `WHERE` passes.
-- **That your data fits.** Broken table rules, duplicate rows and numbers that are too large only show when the query runs.
-
-**When it is not sure, it says so.** Two examples:
-- Text sent to a date, uuid or similar column: only running the query shows whether it fits.
-- Your project uses `psycopg.ClientCursor` or `register_loader`, in any file: these change how values are sent or read, so some type errors become "not sure".
+- **That the query does what you meant.** A `DELETE` with a wrong but valid `WHERE` passes.
+- **That your data fits.** Duplicate rows or a missing parent row only show when the query runs.
+- **That your app has permission.** PostgreSQL checks table permissions only when a query runs.
 
 ## Test results
-We broke correct queries on made-up databases mechanically, for example with a misspelled name or a value of the wrong type, really ran every one, and compared:
-- **3188 of 3252** queries that fail were caught, 40 were reported as "not sure" and **24 were missed**, all because the rows broke a rule of the table, such as a missing parent row.
-- **53 of 560** queries that work got an error. In 40 of them a value declared `str` was sent where a number is needed, and the text happened to be a number. sqlvouch reports that on purpose. In the other 13, the declared result did not fit the column, but the rows happened to fit.
-- We also wrote 40 difficult cases by hand. sqlvouch missed 15 of them, gave 3 false alarms, was "not sure" about 21 and rightly passed 1.
 
-Most of the broken queries are simple mistakes, so this does not mean it finds 98% of all bugs. [RESULTS.md](https://github.com/parasjain-fde/sqlvouch/blob/main/RESULTS.md) lists every miss, every false alarm and the known limits.
+Correct queries on made-up databases were broken in many ways, for example with a misspelled name. Every one was then really run, and the outcome compared with what sqlvouch said:
 
-## Working on sqlvouch
-This part is for the source repository. You need Python 3.14, PostgreSQL 16 on this computer, and the nine practice databases (see `testbeds/README.md`). From the project folder, with the virtual environment active:
+| Outcome | Queries |
+|---|---|
+| Failing queries that were caught | 3188 of 3252 |
+| Failing queries reported as "not sure" | 40 |
+| Failing queries that were missed | 24 |
+| Working queries wrongly reported as errors | 53 of 560 |
 
-```
-python -m pip install -e . --group dev
-python -m pytest
-python -m mypy
-python benchmark/run.py     # measures again and rewrites RESULTS.md
-```
+**This does not mean it finds 98% of all bugs.** Most of these are simple mistakes.
 
-The tests log in as `postgres`, using the `PGPASSWORD` environment variable. They:
-- create the database `sqlvouch_test` and rebuild its two tables on every run;
-- create the user `sqlvouch_limited`, with a new random password on every run and no password in between;
-- give that user read access to the nine practice databases, and change nothing else in them.
+Another 40 cases were written by hand. They were chosen because they are difficult, so they are not a fair sample of normal code. Of these, sqlvouch caught 0, missed 15, gave 3 false alarms, was "not sure" about 21 and rightly passed 1.
 
+[RESULTS.md](https://github.com/parasjain-fde/sqlvouch/blob/main/RESULTS.md) lists every miss, every false alarm and the [known limits](https://github.com/parasjain-fde/sqlvouch/blob/main/RESULTS.md#known-limits).
+
+## Documentation
+
+- [Checking your code](https://github.com/parasjain-fde/sqlvouch/blob/main/docs/checking.md): the report, settings, JSON and exit codes
+- [Passwords](https://github.com/parasjain-fde/sqlvouch/blob/main/docs/passwords.md): how to connect safely
+- [Helpers](https://github.com/parasjain-fde/sqlvouch/blob/main/docs/helpers.md): `fetch_one`, `fetch_all`, `execute` and typed results
+- [Contributing](https://github.com/parasjain-fde/sqlvouch/blob/main/CONTRIBUTING.md) and [Changelog](https://github.com/parasjain-fde/sqlvouch/blob/main/CHANGELOG.md)
+
+## License
+
+[MIT](https://github.com/parasjain-fde/sqlvouch/blob/main/LICENSE)
