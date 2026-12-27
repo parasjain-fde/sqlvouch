@@ -1,0 +1,119 @@
+name: Release
+
+# Only starts by hand: Actions > Release > Run workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Where to publish
+        type: choice
+        options: [testpypi, pypi]
+        default: testpypi
+      version:
+        description: Type the version to publish, such as 0.1.0rc1. It cannot be used again.
+        type: string
+        required: true
+
+permissions: {}
+
+# Never two releases at once, and never stop one halfway.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+# Actions are pinned to an exact commit, so nobody can change what runs here.
+jobs:
+  build:
+    name: Check and build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          # A throwaway database that only this job can reach, so no password is needed.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Is this version ready for this site?
+        env:
+          TARGET: ${{ inputs.target }}
+          VERSION: ${{ inputs.version }}
+        run: python release/check_release.py "$TARGET" "$VERSION"
+      - name: Did all tests pass for this commit?
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event push \
+            --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
+          if [ "$passed" -eq 0 ]; then
+            echo "::error::CI has not passed for this commit. Wait for it, or fix it first."
+            exit 1
+          fi
+      - run: python -m pip install --upgrade pip build
+      - run: python -m build
+      - run: python -m venv "$RUNNER_TEMP/clean"
+      - run: '"$RUNNER_TEMP/clean/bin/python" -m pip install dist/*.whl'
+      - name: Try the installed package
+        working-directory: ${{ runner.temp }}
+        env:
+          DATABASE_URL: postgresql://postgres@localhost/postgres
+        run: clean/bin/python "$GITHUB_WORKSPACE/release/check_package.py" "$GITHUB_WORKSPACE/dist"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  # The jobs below may publish, so they run nothing but the upload.
+  testpypi:
+    name: Publish to TestPyPI
+    if: inputs.target == 'testpypi'
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: testpypi
+    permissions:
+      id-token: write # proves to TestPyPI that this is our workflow, so there is no password to store
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          # Off while the repository is private: signing writes its name to a public log, forever.
+          attestations: false
+
+  pypi:
+    name: Publish to PyPI
+    if: inputs.target == 'pypi'
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      id-token: write # proves to PyPI that this is our workflow, so there is no password to store
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          # Off while the repository is private: signing writes its name to a public log, forever.
+          attestations: false
