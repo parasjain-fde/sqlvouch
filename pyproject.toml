@@ -29,8 +29,6 @@ classifiers = [
     "Topic :: Database",
     "Topic :: Software Development :: Quality Assurance",
     "Typing :: Typed",
-    # PyPI refuses packages with this line. Remove it only when TestPyPI is approved.
-    "Private :: Do Not Upload",
 ]
 
 [project.scripts]
