@@ -16,7 +16,17 @@ import sqlvouch
 from conftest import Project
 
 ROOT = Path(__file__).parent.parent
-DOCUMENTS = ["README.md", "CONTRIBUTING.md", "CHANGELOG.md", "docs/checking.md", "docs/helpers.md", "docs/passwords.md"]
+DOCUMENTS = [
+    "README.md",
+    "CONTRIBUTING.md",
+    "CHANGELOG.md",
+    "docs/checking.md",
+    "docs/helpers.md",
+    "docs/passwords.md",
+    "examples/README.md",
+    "examples/migrations/README.md",
+    "examples/migrations/results.md",
+]
 REPOSITORY = "https://github.com/parasjain-fde/sqlvouch"
 RAW = "https://raw.githubusercontent.com/parasjain-fde/sqlvouch/main/"
 

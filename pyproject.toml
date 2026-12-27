@@ -49,13 +49,16 @@ include = ["/src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["examples", "examples/migrations"]
 addopts = "-ra --strict-markers --strict-config"
 
 [tool.mypy]
 # The current mypy cannot target 3.9. Test runs on 3.9 cover that version.
 python_version = "3.10"
 strict = true
-files = ["src", "tests", "benchmark", "release"]
+files = ["src", "tests", "benchmark", "release", "examples"]
+# Nine small apps, all called app.py. They are kept as they were when the results were measured.
+exclude = "^examples/migrations/[a-z_]+/app[.]py$"
 
 [[tool.mypy.overrides]]
 # Only installed on Python 3.9 and 3.10.

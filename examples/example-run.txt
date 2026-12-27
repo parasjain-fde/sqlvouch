@@ -1,0 +1,129 @@
+Model: qwen2.5-coder:1.5b, on this computer
+
+=== Question 1: How many customers do we have?
+
+Try 1:
+    SELECT count(*) FROM customers
+sqlvouch: passed
+Outcome: passed first time (10 seconds)
+
+=== Question 2: Which 10 products in stock cost the most?
+
+Try 1:
+    SELECT p.name, p.price
+    FROM products p
+    JOIN categories c ON p.category_id = c.id
+    WHERE c.parent_id = 0 AND p.stock > 0
+    ORDER BY p.price DESC
+    LIMIT 10
+sqlvouch: passed
+Outcome: passed first time (5 seconds)
+
+=== Question 3: How many products are in each category? Show the category name.
+
+Try 1:
+    SELECT c.name, COUNT(p.id) AS product_count
+    FROM categories c
+    JOIN products p ON c.id = p.category_id
+    GROUP BY c.name
+sqlvouch: passed
+Outcome: passed first time (3 seconds)
+
+=== Question 4: How many customers have their default address in each city?
+
+Try 1:
+    SELECT a.city, COUNT(c.id) AS customer_count
+    FROM addresses a
+    JOIN customers c ON a.customer_id = c.id
+    WHERE a.is_default = TRUE
+    GROUP BY a.city
+sqlvouch: passed
+Outcome: passed first time (4 seconds)
+
+=== Question 5: Which orders were placed in March 2026? Show the customer's name.
+
+Try 1:
+    SELECT o.customer_id, c.name FROM orders o JOIN customers c ON o.customer_id = c.id WHERE EXTRACT(MONTH FROM o.ordered_at) = 3 AND EXTRACT(YEAR FROM o.ordered_at) = 2026
+sqlvouch: passed
+Outcome: passed first time (5 seconds)
+
+=== Question 6: How much money was received through each payment method?
+
+Try 1:
+    SELECT method, SUM(amount) as total_received
+    FROM payments
+    GROUP BY method
+sqlvouch: passed
+Outcome: passed first time (2 seconds)
+
+=== Question 7: Which customers have never placed an order?
+
+Try 1:
+    SELECT name FROM customers WHERE id NOT IN (SELECT customer_id FROM orders)
+sqlvouch: passed
+Outcome: passed first time (2 seconds)
+
+=== Question 8: Which 5 products sold the most units?
+
+Try 1:
+    SELECT p.name, SUM oi.quantity * oi.unit_price AS total_sales
+    FROM products p
+    JOIN order_items oi ON p.id = oi.product_id
+    GROUP BY p.name
+    ORDER BY total_sales DESC
+    LIMIT 5
+sqlvouch: failed
+  - syntax error at or near "."
+
+Try 2:
+    SELECT p.name, SUM(oi.quantity * oi.unit_price) AS total_sales
+    FROM products p
+    JOIN order_items oi ON p.id = oi.product_id
+    GROUP BY p.name
+    ORDER BY total_sales DESC
+    LIMIT 5
+sqlvouch: passed
+Outcome: passed after a correction (9 seconds)
+
+=== Question 9: Which 10 delivered orders had the highest total value?
+
+Try 1:
+    SELECT o.id, SUM(p.price * oi.quantity) as total_value
+    FROM orders o
+    JOIN order_items oi ON o.id = oi.order_id
+    JOIN products p ON oi.product_id = p.id
+    WHERE o.status = 'delivered'
+    GROUP BY o.id
+    ORDER BY total_value DESC
+    LIMIT 10
+sqlvouch: passed
+Outcome: passed first time (5 seconds)
+
+=== Question 10: What were the total sales for each month and category in 2026, without cancelled orders?
+
+Try 1:
+    SELECT 
+        EXTRACT(MONTH FROM o.ordered_at) AS month,
+        c.name AS category,
+        SUM(p.price * oi.quantity) AS total_sales
+    FROM 
+        orders o
+    JOIN 
+        customers c ON o.customer_id = c.id
+    JOIN 
+        order_items oi ON o.id = oi.order_id
+    JOIN 
+        products p ON oi.product_id = p.id
+    WHERE 
+        o.status = 'completed' AND o.ordered_at >= '2026-01-01' AND o.ordered_at < '2027-01-01'
+    GROUP BY 
+        EXTRACT(MONTH FROM o.ordered_at), c.name;
+sqlvouch: passed
+Outcome: passed first time (11 seconds)
+
+=== Summary
+passed first time: 9
+passed after a correction: 1
+still failing: 0
+not sure: 0
+No query was run. A query that passed may still not answer the question.
