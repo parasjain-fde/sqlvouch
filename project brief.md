@@ -65,6 +65,8 @@ The checker compares the columns, their types and whether they can be empty with
 
 ## 4. What the checker must do
 1. Scan files with `ast`. Never import or run the user's code.
+   - Skip virtual environments (also recognised by their `pyvenv.cfg` file), hidden folders, `build/`, `dist/` and `site-packages`. The report says which folders were skipped.
+   - List a `.py` file that cannot be read or parsed as "unchecked", with the reason, and carry on. It does not make the check fail.
 2. Skip strings that are not SQL, so unrelated `execute` methods do not cause false errors. If the first word closely resembles an SQL word (`SELCT`), report "unchecked". This applies only to strings passed to the database calls sqlvouch scans, not to every string in a file.
 3. Report SQL built at runtime as "unchecked", not as a failure. Do the same when a file imports another database driver (psycopg2, sqlite3, MySQL) and it is not clear which driver a call uses.
 4. Prepare and describe each statement (psycopg `pgconn.prepare` and `describe_prepared`). **Never execute the user's query.** Use a separate, short read-only transaction for each query and roll it back, so one bad query cannot affect the next. If PostgreSQL cannot work out the type of a value, report "unchecked" unless the value types are visible in the code.
@@ -77,7 +79,7 @@ The checker compares the columns, their types and whether they can be empty with
 10. Schema statements (`ALTER`, `DROP`, `CREATE`, `TRUNCATE`) are reported as "unchecked". Preparing them succeeds even when the table or column does not exist, so it must not count as a pass.
 11. Warn about `UPDATE` or `DELETE` with no `WHERE`.
 12. A comment `# sqlvouch: ignore` silences that line. The report still lists it as "ignored by comment".
-13. Read settings from `[tool.sqlvouch]` in `pyproject.toml`.
+13. Read settings from `[tool.sqlvouch]` in `pyproject.toml`. Version 0.1 has one setting, `exclude`: extra folders to skip. The database address is not allowed there, because that file is usually committed and the address may contain a password.
 14. `--format json` gives machine-readable results with a stable error code for each problem.
 15. Never print the database password, including in driver error messages. The documentation tells users to point `check` at a development or test database. Only `preflight` and `apply` are meant for production.
 
