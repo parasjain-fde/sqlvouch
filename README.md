@@ -97,7 +97,7 @@ We broke correct queries on made-up databases mechanically, for example with a m
 - **53 of 560** queries that work got an error. In 40 of them a value declared `str` was sent where a number is needed, and the text happened to be a number. sqlvouch reports that on purpose. In the other 13, the declared result did not fit the column, but the rows happened to fit.
 - We also wrote 40 difficult cases by hand. sqlvouch missed 15 of them, gave 3 false alarms, was "not sure" about 21 and rightly passed 1.
 
-Most of the broken queries are simple mistakes, so this does not mean it finds 98% of all bugs. `RESULTS.md` in the source repository lists every miss, every false alarm and the known limits.
+Most of the broken queries are simple mistakes, so this does not mean it finds 98% of all bugs. [RESULTS.md](https://github.com/parasjain-fde/sqlvouch/blob/main/RESULTS.md) lists every miss, every false alarm and the known limits.
 
 ## Working on sqlvouch
 This part is for the source repository. You need Python 3.14, PostgreSQL 16 on this computer, and the nine practice databases (see `testbeds/README.md`). From the project folder, with the virtual environment active:

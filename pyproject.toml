@@ -31,6 +31,9 @@ classifiers = [
     "Typing :: Typed",
 ]
 
+[project.urls]
+Repository = "https://github.com/parasjain-fde/sqlvouch"
+
 [project.scripts]
 sqlvouch = "sqlvouch.cli:main"
 

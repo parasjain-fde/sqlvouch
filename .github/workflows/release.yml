@@ -97,7 +97,7 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           repository-url: https://test.pypi.org/legacy/
-          # Off while the repository is private: signing writes its name to a public log, forever.
+          # Off for now: signing writes the repository name to a public log, forever.
           attestations: false
 
   pypi:
@@ -115,5 +115,5 @@ jobs:
           path: dist/
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
-          # Off while the repository is private: signing writes its name to a public log, forever.
+          # Off for now: signing writes the repository name to a public log, forever.
           attestations: false
