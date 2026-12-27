@@ -2,6 +2,8 @@
 
 **sqlvouch checks your SQL before your code runs.** PostgreSQL first, more databases planned.
 
+**Status:** version 0.1.0 was released on 27 Dec 2026, and every step in section 11 is done. The later versions in section 14 are not started.
+
 ## 1. The goal
 A developer should get value in five minutes without learning anything new. Everything beyond that is optional and added one small step at a time.
 
@@ -155,7 +157,7 @@ Section 13 gives the version for each item. In order: SQL in `.sql` files and SQ
 
 Also later: async helpers, enums and other custom types, sample rows, pydantic and `TypedDict`, t-strings. Keep database-specific code behind one adapter interface so these can be added.
 
-## 8. Preflight checks (after 0.1, do not start before it ships)
+## 8. Preflight checks (0.2 and 0.3, not started)
 `sqlvouch preflight` checks a data or schema change against the real data before someone runs it. Table structure alone is not enough.
 
 | Change | Check first |
@@ -215,7 +217,7 @@ Mark each command with the version that introduces it. Do not show unreleased co
 
 Every report states which database kind it used and what it could not check.
 
-## 11. Build order
+## 11. Build order for 0.1 (done)
 Stop after each step so I can review the design and code.
 1. Package layout, CI with a PostgreSQL service, acceptance tests written first.
    - Mark the acceptance tests as expected failures (strict). Remove each mark when its feature is built.
@@ -233,7 +235,7 @@ README opening: the line at the top of this brief, then Level 1. Say that a vali
 
 ## 12. Rules
 - Personal laptop and made-up data only. No employer code or data.
-- Check the name on PyPI again before publishing (`sqlvouch` showed no package on 26 Dec 2026).
+- The name `sqlvouch` on PyPI belongs to this project since 0.1.0.
 
 ## 13. Test generation
 Helps a developer check that a query does what was meant. The tool cannot know the intent, so a person confirms it.
@@ -247,7 +249,7 @@ Helps a developer check that a query does what was meant. The tool cannot know t
 ## 14. Version plan
 | Version | Name | Delivers |
 |---|---|---|
-| 0.1 | Check | Sections 2 to 5 |
+| 0.1 | Check (released) | Sections 2 to 5 |
 | 0.2 | Preflight for data changes | Section 8: `UPDATE`, `DELETE`, `INSERT` |
 | 0.3 | Preflight for structure changes | Section 8: `ALTER`, `DROP` |
 | 0.4 | Rehearse and guarded apply | Section 9 |
