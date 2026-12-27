@@ -48,8 +48,8 @@ def test_release_that_is_not_ready_is_stopped(
     assert words in output
 
 
-def test_workflow_starts_only_by_hand_and_never_signs() -> None:
+def test_workflow_starts_only_by_hand_and_always_signs() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     start = text[text.index("\non:\n") : text.index("\npermissions:")]
     assert [line.strip() for line in start.splitlines() if line.startswith("  ") and line[2] != " "] == ["workflow_dispatch:"]
-    assert text.count("gh-action-pypi-publish@") == text.count("attestations: false") == 2
+    assert text.count("gh-action-pypi-publish@") == text.count("attestations: true") == 2

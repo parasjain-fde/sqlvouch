@@ -1,6 +1,6 @@
 # Test results
 
-sqlvouch 0.1.0rc1, PostgreSQL 16.16, Python 3.14, psycopg 3.3.11. Written by `python benchmark/run.py`.
+sqlvouch 0.1.0, PostgreSQL 16.16, Python 3.14, psycopg 3.3.11. Written by `python benchmark/run.py`.
 
 The script takes 44 correct queries on made-up data (three schemas: shop, HR and warehouse, and the nine practice databases). It breaks them mechanically, for example with a misspelled name, a missing comma or a value of another type. Most are tested twice: with the helpers and with plain psycopg.
 

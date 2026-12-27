@@ -10,7 +10,7 @@ on:
         options: [testpypi, pypi]
         default: testpypi
       version:
-        description: Type the version to publish, such as 0.1.0rc1. It cannot be used again.
+        description: Type the version to publish, such as 0.1.0. It cannot be used again.
         type: string
         required: true
 
@@ -97,8 +97,8 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           repository-url: https://test.pypi.org/legacy/
-          # Off for now: signing writes the repository name to a public log, forever.
-          attestations: false
+          # Signs the files, so anyone can check that they came from this repository. The record is public, forever.
+          attestations: true
 
   pypi:
     name: Publish to PyPI
@@ -115,5 +115,5 @@ jobs:
           path: dist/
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
-          # Off for now: signing writes the repository name to a public log, forever.
-          attestations: false
+          # Signs the files, so anyone can check that they came from this repository. The record is public, forever.
+          attestations: true

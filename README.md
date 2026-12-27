@@ -7,8 +7,6 @@
 [![Tested on PostgreSQL 16 and 18](https://img.shields.io/badge/PostgreSQL-16%20and%2018-4169e1)](https://github.com/parasjain-fde/sqlvouch/blob/main/.github/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f)](https://github.com/parasjain-fde/sqlvouch/blob/main/LICENSE)
 
-> **Status:** version 0.1 is being prepared. It is not on PyPI yet, so `pip install sqlvouch` does not work until then.
-
 ## The problem
 
 To Python, a query is just text. A misspelled column or a missing value stays hidden until that line runs, which may be in front of a user.
@@ -47,7 +45,7 @@ Skipped and not listed: 0 execute/fetch calls that do not look like SQL.
 
 You need Python 3.9 or newer, and a PostgreSQL development or test database that contains your tables.
 
-**1. Install it** (once it is on PyPI):
+**1. Install it:**
 
 ```
 pip install sqlvouch

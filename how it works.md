@@ -42,4 +42,4 @@ flowchart TD
 - Without access to real data, problems caused by that data are not found.
 
 ## Where things stand
-The version numbers show the plan. Version 0.1 is built and tested, but not released yet. The later versions are not built. PostgreSQL comes first; other databases start at 0.7. For data changes, guarded apply compares row counts. Structure changes have none to compare.
+The version numbers show the plan. Only version 0.1 is built. The later versions are not. PostgreSQL comes first; other databases start at 0.7. For data changes, guarded apply compares row counts. Structure changes have none to compare.

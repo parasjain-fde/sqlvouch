@@ -1,6 +1,6 @@
 """Stop a release that is not ready. Used by the release workflow, before anything is built.
 
-    python release/check_release.py testpypi 0.1.0rc1
+    python release/check_release.py pypi 0.1.0
 """
 
 from __future__ import annotations
