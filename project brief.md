@@ -55,6 +55,8 @@ The checker compares the columns, their types and whether they can be empty with
   - Use `tomli` below 3.11, where `tomllib` does not exist
   - On 3.9, pip installs the older psycopg 3.2 series, so use nothing that only 3.3 has
   - CI runs the tests on every supported version
+  - mypy checks for 3.10 and above, because its current versions cannot target 3.9. The test runs cover 3.9
+- Installing sqlvouch also installs `psycopg[binary]`, so it works without a separate PostgreSQL client library. It cannot be installed on systems with no ready-made binary
 - PostgreSQL 16 or later
 - Helpers: psycopg 3, not async. The checker also reads asyncpg calls.
 - `returns=`: a dataclass or a single scalar type
@@ -63,18 +65,18 @@ The checker compares the columns, their types and whether they can be empty with
 
 ## 4. What the checker must do
 1. Scan files with `ast`. Never import or run the user's code.
-2. Skip strings that are not SQL, so unrelated `execute` methods do not cause false errors.
-3. Report SQL built at runtime as "unchecked", not as a failure.
-4. Prepare and describe each statement (psycopg `pgconn.prepare` and `describe_prepared`). **Never execute the user's query.** Use a read-only transaction and roll it back.
-5. Work out whether a result column can be empty, including after outer joins (`pg_attribute` plus `EXPLAIN (GENERIC_PLAN)` without `ANALYZE`). If unsure, say "unknown". `count(*)` is never empty.
+2. Skip strings that are not SQL, so unrelated `execute` methods do not cause false errors. If the first word closely resembles an SQL word (`SELCT`), report "unchecked". This applies only to strings passed to the database calls sqlvouch scans, not to every string in a file.
+3. Report SQL built at runtime as "unchecked", not as a failure. Do the same when a file imports another database driver (psycopg2, sqlite3, MySQL) and it is not clear which driver a call uses.
+4. Prepare and describe each statement (psycopg `pgconn.prepare` and `describe_prepared`). **Never execute the user's query.** Use a separate, short read-only transaction for each query and roll it back, so one bad query cannot affect the next. If PostgreSQL cannot work out the type of a value, report "unchecked" unless the value types are visible in the code.
+5. Work out whether a result column can be empty, including after outer joins (`pg_attribute` plus `EXPLAIN (GENERIC_PLAN)` without `ANALYZE`). Fail only when sure; otherwise say "unknown" (for example, a view, or a column that `WHERE` keeps from being empty). `count(*)` is never empty.
 6. Turn `:name` into the driver's style, ignoring colons in strings, comments, quoted identifiers, dollar-quoted blocks and `::` casts.
 7. Report all errors in one run, with file and line, in plain English.
-8. Exit 0 when everything passes, 1 on query errors, 2 on setup errors. A missing database address must say exactly what to type.
+8. Exit 0 when there are no errors (warnings and "unchecked" also exit 0), 1 on query errors, 2 on setup errors. A missing database address must say exactly what to type.
 
 9. Data-changing statements (`INSERT`, `UPDATE`, `DELETE`, `MERGE`) are checked by preparing them only, like reads. Never run them, not even inside a rolled-back transaction.
 10. Schema statements (`ALTER`, `DROP`, `CREATE`, `TRUNCATE`) are reported as "unchecked". Preparing them succeeds even when the table or column does not exist, so it must not count as a pass.
 11. Warn about `UPDATE` or `DELETE` with no `WHERE`.
-12. A comment `# sqlvouch: ignore` silences that line.
+12. A comment `# sqlvouch: ignore` silences that line. The report still lists it as "ignored by comment".
 13. Read settings from `[tool.sqlvouch]` in `pyproject.toml`.
 14. `--format json` gives machine-readable results with a stable error code for each problem.
 15. Never print the database password, including in driver error messages. The documentation tells users to point `check` at a development or test database. Only `preflight` and `apply` are meant for production.
@@ -91,7 +93,8 @@ Test database: `users(id serial primary key, name text not null, email text)` an
 | Misspelled table | Fail |
 | Plain `execute` with a broken query, no sqlvouch import | Fail |
 | Too few or too many values | Fail |
-| `user_id: str` where the database needs `int` | Fail |
+| `user_id: str` where the database needs `int` | Fail as "type mismatch", without claiming it will crash |
+| Literal `"5"` where the database needs `int` | Pass |
 | `:user_id` query | Passes the check **and** runs |
 | `numeric` column declared as `str` | Fail |
 | Nullable or LEFT JOIN column declared as not empty | Fail |
@@ -102,7 +105,13 @@ Test database: `users(id serial primary key, name text not null, email text)` an
 | `UPDATE` and `DELETE` checked | Data unchanged |
 | `DELETE` with no `WHERE` | Warning |
 | `ALTER` on a table that does not exist | "Unchecked", never "Pass" |
-| Line with `# sqlvouch: ignore` | Not reported |
+| Line with `# sqlvouch: ignore` | No error, listed as "ignored by comment" |
+| A correct query after a broken one | Pass |
+| Value whose type PostgreSQL cannot work out | "Unchecked" |
+| psycopg2 `IN %s`, SQLite `?` | "Unchecked" |
+| `SELCT ...` in a database call | "Unchecked" |
+| `SELCT ...` anywhere else in the file | Not reported |
+| Nullable column filtered with `IS NOT NULL`, declared as not empty | "Unknown", not a failure |
 | `--format json` | Valid JSON with error codes |
 | Connection failure | Password not shown |
 
@@ -179,14 +188,16 @@ Stop after each step so I can review the design and code.
 1. Package layout, CI with a PostgreSQL service, acceptance tests written first.
    - Mark the acceptance tests as expected failures (strict). Remove each mark when its feature is built.
    - CI uses the two-table test database (section 5) plus the small data of all nine practice databases.
-   - Tests also run as a limited, non-superuser database user.
+   - Tests also run as a limited, non-superuser database user, `sqlvouch_limited`. It can connect to and read the practice databases, and a test proves it cannot write or create tables in them.
+   - Only `NotImplementedError` counts as an expected failure, so a mistake in a test still fails.
+   - One extra CI job runs on PostgreSQL 18.
 2. Level 1: scanner, describe, report. This alone is usable.
 3. Level 2: `:name` handling and the three helpers.
 4. Level 3: `returns=` and empty-value checks.
 5. README, published test results (section 15, item 3), TestPyPI, then PyPI as 0.1.0.
 6. Demo in `examples/`: an AI agent writes a query and `check_sql` validates it before use.
 
-README opening: the line at the top of this brief, then Level 1. Say that a valid query is not a safe one: a `DELETE` with a wrong but valid `WHERE` passes this check.
+README opening: the line at the top of this brief, then Level 1. Say that a valid query is not a safe one: a `DELETE` with a wrong but valid `WHERE` passes this check. Say too that a passing check does not prove the app has permission to run the query: PostgreSQL checks table permissions when a query runs, not when it is prepared.
 
 ## 12. Rules
 - Personal laptop and made-up data only. No employer code or data.
