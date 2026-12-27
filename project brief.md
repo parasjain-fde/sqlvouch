@@ -58,6 +58,7 @@ The checker compares the columns, their types and whether they can be empty with
 - PostgreSQL 16 or later
 - Helpers: psycopg 3, not async. The checker also reads asyncpg calls.
 - `returns=`: a dataclass or a single scalar type
+- Enums and other custom types are reported as "type unchecked", never as an error or a pass
 - MIT license, fully type hinted
 
 ## 4. What the checker must do
@@ -139,7 +140,7 @@ Safety rules:
 - Tell users to take a backup before the real change.
 
 ## 9. Rehearsal and guarded apply (after preflight)
-PostgreSQL first. These are the only commands that run a change. `check` and `preflight` never do.
+PostgreSQL first. These are the only commands that run a change, apart from test generation (section 13), which runs only on dev or test databases and always rolls back. `check` and `preflight` never do.
 
 ### `sqlvouch rehearse`
 - Runs the change on a development database or a fresh copy of production, never on production itself.
@@ -176,10 +177,13 @@ Every report states which database kind it used and what it could not check.
 ## 11. Build order
 Stop after each step so I can review the design and code.
 1. Package layout, CI with a PostgreSQL service, acceptance tests written first.
+   - Mark the acceptance tests as expected failures (strict). Remove each mark when its feature is built.
+   - CI uses the two-table test database (section 5) plus the small data of all nine practice databases.
+   - Tests also run as a limited, non-superuser database user.
 2. Level 1: scanner, describe, report. This alone is usable.
 3. Level 2: `:name` handling and the three helpers.
 4. Level 3: `returns=` and empty-value checks.
-5. README, TestPyPI, then PyPI as 0.1.0.
+5. README, published test results (section 15, item 3), TestPyPI, then PyPI as 0.1.0.
 6. Demo in `examples/`: an AI agent writes a query and `check_sql` validates it before use.
 
 README opening: the line at the top of this brief, then Level 1. Say that a valid query is not a safe one: a `DELETE` with a wrong but valid `WHERE` passes this check.
@@ -190,7 +194,7 @@ README opening: the line at the top of this brief, then Level 1. Say that a vali
 
 ## 13. Test generation
 Helps a developer check that a query does what was meant. The tool cannot know the intent, so a person confirms it.
-- Build edge cases from the table structure (no child rows, many child rows, empty values, boundary dates) with made-up rows, only on a database marked as safe, inside a transaction that is rolled back.
+- Build edge cases from the table structure (no child rows, many child rows, empty values, boundary dates) with made-up rows. Run only on a development or test database marked as safe, never on production, inside a transaction that is always rolled back.
 - Flag: rows double-counted by a join, `LEFT JOIN` turned into an inner join by `WHERE`, `NOT IN` with empty values, `LIMIT` without `ORDER BY`, updates that touch no rows or nearly all.
 - Ask the developer whether each surprising result is intended, and save confirmed answers as tests.
 - AI-suggested cases are optional. Never send real data to a model.

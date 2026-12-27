@@ -15,7 +15,7 @@ Nine databases that behave like live systems, about 1 GB together, for testing s
 | Database | Size (estimate) | Rows |
 |---|---|---|
 | sv_online_store | 295 MB | customers 150,000; addresses 200,000; categories 40; products 5,000; orders 500,000; order_items 1,250,000; payments 400,000 |
-| sv_retail_bank | 250 MB | branch 200; client 100,000; account 130,000; txn 1,000,000; audit.change_log 100,000 |
+| sv_retail_bank | 250 MB | branch 200; client 100,000; account 130,000; txn about 1,050,000; audit.change_log 100,000 |
 | sv_monsoon_freight | 145 MB | station 150; service 60,000; halt 360,000; wagon_load 900,000 |
 | sv_company_hr | 80 MB | department 25; employee 30,000; salary 120,000; project 500; assignment 90,000; leave_request 400,000 |
 | sv_deep_space | 75 MB | probe 12; dish 8; telemetry 300,000; daily_signal about 8,000 |

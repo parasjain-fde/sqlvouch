@@ -46,7 +46,8 @@ CREATE TABLE payments (
   paid_at  timestamptz
 );
 
-INSERT INTO customers (name,email,phone) SELECT 'Customer '||g, 'buyer'||g||'@example.com', CASE WHEN g%5<>0 THEN 'fake-'||g END FROM generate_series(1,2000) g;
+-- customers are created in 2025, before the first order on 2026-01-01
+INSERT INTO customers (name,email,phone,created_at) SELECT 'Customer '||g, 'buyer'||g||'@example.com', CASE WHEN g%5<>0 THEN 'fake-'||g END, timestamptz '2025-01-01'+g*interval '4 hours' FROM generate_series(1,2000) g;
 INSERT INTO addresses (customer_id,city,pincode,is_default) SELECT g, (ARRAY['Pune','Indore','Jaipur','Kochi'])[1+g%4], lpad((400000+g%999)::text,6,'0'), true FROM generate_series(1,2000) g;
 INSERT INTO categories (parent_id,name) VALUES (NULL,'Home'),(NULL,'Electronics'),(1,'Kitchen'),(2,'Audio');
 INSERT INTO products (sku,name,category_id,price,stock) SELECT 'SKU-'||g, 'Product '||g, CASE WHEN g%29=0 THEN NULL ELSE 1+g%4 END, 49+(g*37)%5000, g%120 FROM generate_series(1,300) g;

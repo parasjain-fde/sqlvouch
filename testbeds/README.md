@@ -9,12 +9,14 @@ Nine made-up databases, so sqlvouch is not built around one shape of data. 01-06
 | sv_seed_vault | Village seed lending vault | custom types, generated column, ranges, a table pointing to itself |
 | sv_guild_market | Market inside an online game | UUIDs, deferred rules, triggers, functions |
 | sv_museum_legacy | Old, messy museum catalogue | Mixed Case names, a column named "order", no primary key, broken references |
-| sv_monsoon_freight | Goods trains in the monsoon | two-column keys, intervals, about 50,000 rows in one table |
+| sv_monsoon_freight | Goods trains in the monsoon | two-column keys, intervals, about 50,000 rows in one table (small data; 900,000 at full size) |
 | sv_company_hr | Employee records | manager links, soft delete, salary history, many-to-many, a view |
 | sv_online_store | Customers, products, orders | everyday joins, order totals, stock rules, index on lower(email) |
 | sv_retail_bank | Accounts and transactions | money, a separate audit schema, partial index, long history |
 
-Load them: `powershell -ExecutionPolicy Bypass -File testbeds\load_all.ps1`
+Load the small data: `powershell -ExecutionPolicy Bypass -File testbeds\load_all.ps1`
+
+**Warning:** `load_all.ps1` deletes all nine `sv_` databases and replaces the full-size data with the small data.
 
 ## Full-size data (about 950 MB)
 From the project folder, with the virtual environment active:

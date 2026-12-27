@@ -33,10 +33,13 @@ CREATE TRIGGER player_touch BEFORE UPDATE ON player FOR EACH ROW EXECUTE FUNCTIO
 CREATE FUNCTION guild_wealth(g integer) RETURNS bigint LANGUAGE sql STABLE AS
   'SELECT coalesce(sum(gold),0)::bigint FROM player WHERE guild_id = g';
 
-INSERT INTO player (player_id, handle, gold, banned)
-SELECT md5('p'||g)::uuid, 'hero_' || g, (g*7919) % 100000, g % 41 = 0 FROM generate_series(1,500) g;
+INSERT INTO player (player_id, handle, gold, banned, updated_at)
+SELECT md5('p'||g)::uuid, 'hero_' || g, (g*7919) % 100000, g % 41 = 0, timestamptz '2026-12-26' - g * interval '17 hours' FROM generate_series(1,500) g;
 INSERT INTO guild (name, leader_id) SELECT 'Guild ' || g, md5('p'||g)::uuid FROM generate_series(1,6) g;
+-- the trigger would replace the fixed dates with the load time
+ALTER TABLE player DISABLE TRIGGER player_touch;
 UPDATE player SET guild_id = 1 + (abs(hashtext(handle)) % 6) WHERE gold % 3 <> 0;
+ALTER TABLE player ENABLE TRIGGER player_touch;
 INSERT INTO item (name, rarity, stats)
 SELECT 'Item ' || g, 1 + g % 5, json_build_object('power', g % 90) FROM generate_series(1,80) g;
 INSERT INTO listing (seller_id, item_id, price, sold_to)

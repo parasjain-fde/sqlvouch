@@ -32,6 +32,7 @@ CREATE FUNCTION gen.city(n bigint) RETURNS text LANGUAGE sql IMMUTABLE AS $$
 CREATE FUNCTION gen.skew(n int) RETURNS int LANGUAGE sql VOLATILE AS 'SELECT floor(n * power(random(), 2.5))::int';
 """
 
+# No event may be dated on or after 27 Dec 2026. Planned end dates (leave, projects, loans) may be later.
 FULL = {}
 
 FULL["night_ward"] = """
@@ -63,7 +64,7 @@ SELECT (ARRAY['AKASH','VARUNA','TARA','SURYA'])[1 + g % 4] || '-' || g, date '20
 FROM generate_series(1,12) g;
 INSERT INTO ground.dish SELECT g, (ARRAY['Ladakh','Atacama','Canberra','Goldstone','Madrid','Bengaluru','Hanle','Malargue'])[g], 18 + g*6 FROM generate_series(1,8) g;
 INSERT INTO mission.telemetry
-SELECT p.probe_code, timestamp '2025-01-01' + g * interval '209 seconds',
+SELECT p.probe_code, timestamp '2025-01-01' + g * interval '208.6 seconds',
        CASE WHEN random() < 0.05 THEN NULL ELSE 1 + (random()*7)::int END,
        -140 - random()*20 - CASE WHEN g % 5000 < 40 THEN 35 ELSE 0 END,
        jsonb_build_object('temp_k', 80 + (random()*50)::int, 'mode', CASE WHEN g % 5000 < 40 THEN 'safe' WHEN random() < 0.7 THEN 'cruise' ELSE 'science' END,
@@ -186,7 +187,7 @@ INSERT INTO orders (customer_id,address_id,status,ordered_at)
 SELECT c, c, CASE WHEN g % 20 < 1 THEN 'new' WHEN g % 20 < 4 THEN 'cancelled' WHEN g % 20 < 6 THEN 'paid' WHEN g % 20 < 8 THEN 'shipped' ELSE 'delivered' END, t
 FROM (SELECT g, 1 + gen.skew(150000) AS c,
              CASE WHEN random() < 0.25 THEN (CASE WHEN random() < 0.5 THEN timestamptz '2025-10-01' ELSE timestamptz '2026-10-01' END) + random() * interval '45 days'
-                  ELSE timestamptz '2025-01-01' + random() * interval '725 days' END AS t
+                  ELSE timestamptz '2025-01-01' + random() * interval '724 days 23 hours 50 minutes' END AS t
       FROM generate_series(1,500000) g) x
 ORDER BY t;
 INSERT INTO order_items
@@ -221,7 +222,7 @@ FROM generate_series(1,12000) a, generate_series(0,23) m;
 INSERT INTO txn (account_no,amount,made_at,note)
 SELECT 90000000 + 1 + gen.skew(130000),
        CASE WHEN random() < 0.7 THEN -(20 + (power(random(),4)*8000)::int) ELSE 100 + (power(random(),3)*20000)::int END,
-       timestamptz '2025-01-01' + g * interval '91 seconds',
+       timestamptz '2025-01-01' + g * interval '90.7 seconds',
        gen.pick(ARRAY['UPI transfer','UPI payment','Card payment','ATM withdrawal','NEFT'], (random()*1000)::int)
 FROM generate_series(1,690000) g;
 -- no savings or current account may end below zero
