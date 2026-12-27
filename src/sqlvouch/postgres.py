@@ -6,7 +6,8 @@ import os
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from difflib import get_close_matches
-from typing import Any, Optional
+from itertools import islice, product
+from typing import Any, Optional, Union
 
 import psycopg
 from psycopg import pq
@@ -14,6 +15,7 @@ from psycopg.conninfo import conninfo_to_dict
 
 from sqlvouch.results import Finding, Level, SetupError
 from sqlvouch.sqltext import Converted, Token, name_at, names_in, tokenize
+from sqlvouch.valuetypes import PyType
 
 LOCK_TIMEOUT_MS = 5_000
 STATEMENT_TIMEOUT_MS = 15_000
@@ -25,6 +27,37 @@ _CODES = {"42601": "syntax-error", "42702": "ambiguous-column"}
 # PostgreSQL says these when it cannot match types. Without the values, that may be a false alarm.
 _TYPE_ERRORS = {"42P18", "42P08", "42725", "42804", "42883"}
 
+# PostgreSQL's fixed numbers for its own types: (one value, a list of them).
+_INT2, _INT4, _INT8, _NUMERIC, _FLOAT8 = (21, 1005), (23, 1007), (20, 1016), (1700, 1231), (701, 1022)
+_DATE, _TIMESTAMP, _TIMESTAMPTZ = (1082, 1182), (1114, 1115), (1184, 1185)
+_INTS = [_INT4, _INT2, _INT8, _NUMERIC]
+# What psycopg 3 may send for each Python type. It picks the size of an int from the value.
+# A float hint also accepts an int, and a date hint also accepts a datetime. Text is sent without a type.
+_SENT = {
+    "int": _INTS,
+    "float": [_FLOAT8, *_INTS],
+    "bool": [(16, 1000)],
+    "bytes": [(17, 1001)],
+    "Decimal": [_NUMERIC],
+    "date": [_DATE, _TIMESTAMP, _TIMESTAMPTZ],
+    "datetime": [_TIMESTAMP, _TIMESTAMPTZ],
+    "time": [(1083, 1183), (1266, 1270)],
+    "timedelta": [(1186, 1187)],
+    "UUID": [(2950, 2951)],
+}
+_SQL_NAMES = {
+    "str": "text", "float": "float8", "bool": "boolean", "bytes": "bytea", "Decimal": "numeric",
+    "datetime": "timestamptz", "timedelta": "interval", "UUID": "uuid", "None": "text",
+}  # fmt: skip
+_WHOLE_NUMBERS = {21, 23, 20, 1005, 1007, 1016}
+_NUMBERS = _WHOLE_NUMBERS | {700, 701, 1700, 1021, 1022, 1231}
+_TEXTS = {25, 1043, 1042, 19, 18}
+_TEXT_LISTS = {1009, 1015, 1014, 1003}
+_FIRST_CUSTOM_TYPE = 16384
+# Types a hidden value might have, to find out whether knowing it would help.
+_GUESSES = [20, 1700, 701, 25, 16, 1082, 1114, 1184, 1083, 1186, 2950, 3802, 17, 1016, 1009]
+_MOST_TRIES = 64
+
 
 @dataclass(frozen=True)
 class Problem:
@@ -32,6 +65,24 @@ class Problem:
 
     finding: Finding
     position: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class Answer:
+    """What PostgreSQL said about one query and one set of value types."""
+
+    problem: Optional[Problem] = None
+    notes: tuple[Finding, ...] = ()
+    """Smaller things about the values, when the query itself is right."""
+    columns: Optional[tuple[str, ...]] = None
+    """The names of the result columns. ``None`` if the query is wrong."""
+
+
+@dataclass(frozen=True)
+class _Prepared:
+    types: tuple[int, ...]
+    """The type PostgreSQL chose for each value."""
+    columns: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -62,21 +113,37 @@ class Postgres:
             problem = _without_password(str(error), settings)
         if problem is not None:  # raised here, so the driver's error is not attached to ours
             raise SetupError(f"Could not connect to the database. {problem}")
+        self._last_sql: Optional[str] = None
+        self._answers: dict[tuple[int, ...], Union[_Prepared, _ServerError]] = {}
         version = self._conn.info.server_version
         self.description = f'PostgreSQL {version // 10000}.{version % 10000}, database "{self._conn.info.dbname}"'
 
     def close(self) -> None:
         self._conn.close()
 
-    def check(self, query: Converted, created: Collection[str]) -> Optional[Problem]:
-        """Ask PostgreSQL to prepare the query. ``created``: names that the project's own SQL creates."""
+    def check(
+        self, query: Converted, created: Collection[str], types: Optional[Sequence[Optional[PyType]]] = None
+    ) -> Answer:
+        """Ask PostgreSQL to prepare the query.
+
+        ``created``: names that the project's own SQL creates.
+        ``types``: the Python type of each value, ``None`` for a type that is not visible.
+        """
         try:
-            error = self._prepare(query.sql)
-            return None if error is None else self._explain(error, query, created)
+            return _TypeCheck(self, query, created, types or ()).run()
         except psycopg.OperationalError:
             raise SetupError("The connection to the database was lost.") from None
 
-    def _prepare(self, sql: str) -> Optional[_ServerError]:
+    def prepare(self, sql: str, types: tuple[int, ...]) -> Union[_Prepared, _ServerError]:
+        """Prepare the query with these value types. 0: let PostgreSQL choose."""
+        if self._last_sql != sql:
+            self._last_sql = sql
+            self._answers.clear()
+        if types not in self._answers:
+            self._answers[types] = self._ask(sql, types)
+        return self._answers[types]
+
+    def _ask(self, sql: str, types: tuple[int, ...]) -> Union[_Prepared, _ServerError]:
         raw = self._conn.pgconn
         try:
             # A transaction of its own, so one bad query cannot affect the next.
@@ -85,19 +152,24 @@ class Postgres:
                 f"SET LOCAL lock_timeout = {int(LOCK_TIMEOUT_MS)};"
                 f"SET LOCAL statement_timeout = {int(STATEMENT_TIMEOUT_MS)}"
             )
-            result = raw.prepare(b"", sql.encode())
+            result = raw.prepare(b"", sql.encode(), types)
             if result.status == pq.ExecStatus.COMMAND_OK:
-                return None
+                result = raw.describe_prepared(b"")
+            if result.status == pq.ExecStatus.COMMAND_OK:
+                return _Prepared(
+                    tuple(result.param_type(i) for i in range(result.nparams)),
+                    tuple((result.fname(i) or b"").decode("utf-8", "replace") for i in range(result.nfields)),
+                )
 
-            def field(which: pq.DiagnosticField) -> str:
+            def read(which: pq.DiagnosticField) -> str:
                 return (result.error_field(which) or b"").decode("utf-8", "replace")
 
-            position = field(pq.DiagnosticField.STATEMENT_POSITION)
+            position = read(pq.DiagnosticField.STATEMENT_POSITION)
             return _ServerError(
-                field(pq.DiagnosticField.SQLSTATE),
-                field(pq.DiagnosticField.MESSAGE_PRIMARY),
+                read(pq.DiagnosticField.SQLSTATE),
+                read(pq.DiagnosticField.MESSAGE_PRIMARY),
                 int(position) - 1 if position else None,
-                field(pq.DiagnosticField.SOURCE_FUNCTION),
+                read(pq.DiagnosticField.SOURCE_FUNCTION),
             )
         finally:
             self._run("ROLLBACK")
@@ -109,7 +181,7 @@ class Postgres:
 
     # --- turning PostgreSQL's answer into a finding ---
 
-    def _explain(self, error: _ServerError, query: Converted, created: Collection[str]) -> Problem:
+    def explain(self, error: _ServerError, query: Converted, created: Collection[str]) -> Problem:
         tokens = tokenize(query.sql)
         name = name_at(tokens, error.position) if error.position is not None else ()
         if name and name[-1] not in error.message:
@@ -149,6 +221,10 @@ class Postgres:
             if query.written or any(t.kind == "dollar" for t in tokens):
                 return "unknown-value-type", "unchecked", f"this depends on the types of the values: {message}"
             return "wrong-types", "error", message
+        if state == "42601" and error.position is not None:
+            hint = _in_list_hint(tokens, error.position, query.written)
+            if hint:
+                return "syntax-error", "error", hint
         if state in _CODES:
             return _CODES[state], "error", message
         if state[:2] in ("42", "22", "3F", "0A"):
@@ -218,8 +294,202 @@ class Postgres:
             return "other-schema", "unchecked", _in_other_schema("function", name[-1], sorted({r[0] for r in rows}))
         return "unknown-function", "error", f'function "{shown}" does not exist'
 
+    def type_name(self, number: int) -> str:
+        return self._column("SELECT format_type(%s::oid, NULL)", (number,))[0]
+
     def _column(self, query: str, values: tuple[object, ...]) -> list[str]:
         return [row[0] for row in self._conn.execute(query.encode(), values)]
+
+
+class _TypeCheck:
+    """Prepare one query with the types psycopg would send, and explain what does not fit."""
+
+    def __init__(
+        self, database: Postgres, query: Converted, created: Collection[str], types: Sequence[Optional[PyType]]
+    ) -> None:
+        self.database = database
+        self.query = query
+        self.created = created
+        self.types = types
+        self.options = [_options(t) for t in types]
+        self.hidden = [i for i, t in enumerate(types) if t is None]
+
+    def run(self) -> Answer:
+        first = self._try([o[0] for o in self.options])
+        problem = None
+        if isinstance(first, _ServerError):
+            problem = self.database.explain(first, self.query, self.created)
+            if len(self.hidden) == len(self.types):  # no visible types, so there is nothing more to learn
+                return Answer(problem)
+            # If the query is fine without the types, the types are the problem, whatever PostgreSQL calls it.
+            fine_without = isinstance(self._try([0] * len(self.types)), _Prepared)
+            if not fine_without and problem.finding.code != "unknown-value-type":
+                return Answer(problem)
+            message = f"this depends on the types of the values: {first.message}"
+            problem = Problem(Finding("unknown-value-type", "unchecked", message), problem.position)
+        found, complete = self._first_that_works(self.options)
+        if found is None:
+            assert isinstance(first, _ServerError)
+            if not complete or self._could_be_right():
+                return Answer(problem)
+            return Answer(self._what_is_wrong(first))
+        chosen, prepared = found
+        wrong = self._text_for_a_number(prepared)
+        if wrong:
+            return Answer(wrong)
+        return Answer(notes=(*self._fails_for_none(chosen), *self._unchecked(prepared)), columns=prepared.columns)
+
+    def _try(self, types: Sequence[int]) -> Union[_Prepared, _ServerError]:
+        return self.database.prepare(self.query.sql, tuple(types))
+
+    def _first_that_works(
+        self, options: Sequence[Sequence[int]]
+    ) -> tuple[Optional[tuple[tuple[int, ...], _Prepared]], bool]:
+        """The first combination PostgreSQL accepts, and whether every combination was tried if there is none."""
+        combinations = product(*options)
+        for types in islice(combinations, _MOST_TRIES):
+            answer = self._try(types)
+            if isinstance(answer, _Prepared):
+                return (types, answer), True
+        return None, next(combinations, None) is None
+
+    def _could_be_right(self) -> bool:
+        """Would the query be accepted if a hidden value had the right type?"""
+        for i in self.hidden:
+            options = list(self.options)
+            for guess in _GUESSES:
+                options[i] = [guess]
+                found, complete = self._first_that_works(options)
+                if found or not complete:
+                    return True
+        return False
+
+    def _what_is_wrong(self, error: _ServerError) -> Problem:
+        untyped = self._try([0] * len(self.types))
+        for i, kind in enumerate(self.types):
+            if kind is None or self.options[i] == [0]:
+                continue
+            alone = [[0]] * i + [self.options[i]] + [[0]] * (len(self.types) - i - 1)
+            if isinstance(untyped, _Prepared) and self._first_that_works(alone)[0] is None:
+                needed = untyped.types[i]
+                if needed >= _FIRST_CUSTOM_TYPE:
+                    name = self.database.type_name(needed)
+                    text = f"the type of {self._name(i)} was not checked, because {name} is a custom type"
+                    return Problem(Finding("type-unchecked", "unchecked", text), self._position(i))
+                return self._mismatch(i, f"is {_shown(kind)}, but the query needs {self.database.type_name(needed)}")
+        if error.state == "42P18":
+            for i, kind in enumerate(self.types):
+                if kind and error.message.endswith(f"${i + 1}"):
+                    message = f"PostgreSQL cannot tell the type of {self._name(i)}. {self._write_type(i, kind)}"
+                    return Problem(Finding("unknown-value-type", "error", message), self._position(i))
+        position = None if error.position is None else self.query.original_position(error.position)
+        return Problem(Finding("type-mismatch", "error", f"the types do not fit: {error.message}"), position)
+
+    def _text_for_a_number(self, prepared: _Prepared) -> Optional[Problem]:
+        for i, kind in enumerate(self.types):
+            needed = prepared.types[i]
+            if kind is None or kind.name != "str" or needed not in _NUMBERS or self._is_cast(i):
+                continue
+            name = self.database.type_name(needed)
+            if kind.literal is None:
+                return self._mismatch(i, f"is {kind}, but the query needs {name}")
+            for text in kind.literal if isinstance(kind.literal, list) else [kind.literal]:
+                if not _is_number(str(text), needed in _WHOLE_NUMBERS):
+                    return self._mismatch(i, f"is {text!r}, but the query needs {name}")
+        return None
+
+    def _fails_for_none(self, chosen: tuple[int, ...]) -> list[Finding]:
+        findings = []
+        for i, kind in enumerate(self.types):
+            if kind is None or not kind.optional:
+                continue
+            answer = self._try([*chosen[:i], 0, *chosen[i + 1 :]])  # psycopg sends None without a type
+            if isinstance(answer, _ServerError) and (answer.state == "42P18" or not self.hidden):
+                message = f"this fails when {self._name(i)} is None. {self._write_type(i, kind)}"
+                findings.append(Finding("fails-for-none", "warning", message))
+        return findings
+
+    def _unchecked(self, prepared: _Prepared) -> list[Finding]:
+        findings = []
+        if self.hidden:
+            names = " and ".join(self._name(i) for i in self.hidden)
+            message = f"the type of {names} was not checked, because the code here does not show it"
+            findings.append(Finding("type-unchecked", "unchecked", message))
+        for i, kind in enumerate(self.types):
+            needed = prepared.types[i]
+            fine = _TEXT_LISTS if kind and kind.is_list else _TEXTS
+            if kind is None or kind.name != "str" or needed in fine:
+                continue
+            if needed in _NUMBERS and kind.literal is not None:
+                continue  # already compared
+            message = f"{self._name(i)} is text, and only running the query shows whether it fits {self.database.type_name(needed)}"  # fmt: skip
+            findings.append(Finding("type-unchecked", "unchecked", message))
+        return findings
+
+    def _name(self, i: int) -> str:
+        written = self.query.written[i] if i < len(self.query.written) else f"${i + 1}"
+        return f"value {i + 1}" if written in ("%s", "%b", "%t") else written
+
+    def _write_type(self, i: int, kind: PyType) -> str:
+        written = self.query.written[i] if i < len(self.query.written) else f"${i + 1}"
+        return f"Write its type where it is first used: {written}::{_SQL_NAMES.get(kind.name, kind.name)}{'[]' if kind.is_list else ''}"  # fmt: skip
+
+    def _mismatch(self, i: int, message: str) -> Problem:
+        return Problem(Finding("type-mismatch", "error", f"{self._name(i)} {message}"), self._position(i))
+
+    def _places(self, i: int) -> list[tuple[int, list[Token]]]:
+        tokens = tokenize(self.query.sql)
+        return [(n, tokens) for n, t in enumerate(tokens) if t.kind == "dollar" and t.text == f"${i + 1}"]
+
+    def _position(self, i: int) -> Optional[int]:
+        places = self._places(i)
+        return self.query.original_position(places[0][1][places[0][0]].start) if places else None
+
+    def _is_cast(self, i: int) -> bool:
+        """``:a::int`` or ``CAST(:a AS int)``: turning text into a number is what the developer asked for."""
+        for n, tokens in self._places(i):
+            after = tokens[n + 1] if n + 1 < len(tokens) else None
+            if after and (after.text == "::" or (after.is_word("AS") and n > 1 and tokens[n - 2].is_word("CAST"))):
+                return True
+        return False
+
+
+def _options(kind: Optional[PyType]) -> list[int]:
+    """The types psycopg may send for a value. 0: it sends no type."""
+    if kind is None or kind.name not in _SENT:
+        return [0]
+    if type(kind.literal) is int:
+        for size, numbers in ((15, _INT2), (31, _INT4), (63, _INT8)):
+            if -(2**size) <= kind.literal < 2**size:
+                return [numbers[0]]
+        return [_NUMERIC[0]]
+    if type(kind.literal) is float:
+        return [_FLOAT8[0]]
+    return [pair[1 if kind.is_list else 0] for pair in _SENT[kind.name]]
+
+
+def _shown(kind: PyType) -> str:
+    return str(kind) if kind.literal is None or kind.is_list else f"{kind.literal!r}"
+
+
+def _is_number(text: str, whole: bool) -> bool:
+    try:
+        int(text, 0) if whole and text.strip()[:2].lower() in ("0x", "0o", "0b") else int(text) if whole else float(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _in_list_hint(tokens: Sequence[Token], position: int, written: Sequence[str]) -> Optional[str]:
+    """``IN :ids`` is a syntax error in PostgreSQL. Say what to write instead."""
+    i = next((n for n, t in enumerate(tokens) if t.start == position and t.kind == "dollar"), 0)
+    if i < 1 or not tokens[i - 1].is_word("IN"):
+        return None
+    number = int(tokens[i].text[1:])
+    value = written[number - 1] if number <= len(written) else tokens[i].text
+    if i > 1 and tokens[i - 2].is_word("NOT"):
+        return f"NOT IN {value} does not work with a list. Write <> ALL({value})"
+    return f"IN {value} does not work with a list. Write = ANY({value})"
 
 
 def _in_other_schema(what: str, name: str, schemas: Sequence[str]) -> str:

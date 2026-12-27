@@ -7,16 +7,18 @@ import io
 import re
 import tokenize
 import warnings
-from collections.abc import Iterator, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal, Optional, Union
 
 from sqlvouch import sqltext
+from sqlvouch.scopes import Binding, Imported, Scope
+from sqlvouch.valuetypes import PyType, type_of_value
 
 METHODS = {"execute", "executemany", "fetch", "fetchrow", "fetchval"}
 ASYNCPG_ONLY = {"fetch", "fetchrow", "fetchval"}
-HELPERS = {"fetch_one", "fetch_all", "execute"}
+HELPERS = {"sqlvouch.fetch_one": "fetch_one", "sqlvouch.fetch_all": "fetch_all", "sqlvouch.execute": "execute"}
 
 KNOWN_DRIVERS = {"psycopg", "psycopg_pool", "asyncpg", "sqlvouch"}
 OTHER_DRIVERS = {
@@ -27,7 +29,7 @@ OTHER_DRIVERS = {
 
 _IGNORE = re.compile(r"#\s*sqlvouch:\s*ignore\b")
 
-Style = Literal["psycopg", "asyncpg", "unknown"]
+Style = Literal["psycopg", "asyncpg", "helper", "unknown"]
 
 
 class UnreadableFile(Exception):
@@ -53,6 +55,9 @@ class Values:
 
     count: Optional[int] = None
     names: Optional[frozenset[str]] = None
+    types: tuple[Optional[PyType], ...] = ()
+    """The types of values passed by position. ``None`` for a type that is not visible."""
+    named_types: Mapping[str, Optional[PyType]] = field(default_factory=dict)
     row: Optional[int] = None
     """For ``executemany``: which row this is, starting at 1."""
 
@@ -74,42 +79,16 @@ class Call:
     ignored: bool
     other_file_name: Optional[str] = None
     """Set if the query is imported from another file: how this call refers to it."""
+    helper: Optional[str] = None
+    """Which sqlvouch helper is called, if any."""
+    missing_position: bool = False
+    """A helper is called with ``query=``, but it takes the connection and the query by position."""
 
 
 @dataclass
 class FileScan:
     calls: list[Call] = field(default_factory=list)
     skipped_calls: int = 0
-
-
-@dataclass
-class _Scope:
-    parent: Optional[_Scope]
-    is_class: bool = False
-    names: dict[str, list[Optional[ast.AST]]] = field(default_factory=dict)
-    """Each time a name gets a value. ``None``: cannot be followed. ``ast.alias``: imported."""
-    outer_names: set[str] = field(default_factory=set)
-
-    def bind(self, name: str, value: Optional[ast.AST]) -> None:
-        if name in self.outer_names:  # global or nonlocal: it changes somewhere else
-            scope = self.parent
-            while scope is not None:
-                scope.names.setdefault(name, []).append(None)
-                scope = scope.parent
-        else:
-            self.names.setdefault(name, []).append(value)
-
-    def find(self, name: str) -> tuple[Optional[ast.AST], Optional[_Scope]]:
-        scope: Optional[_Scope] = self
-        while scope is not None:
-            if name in scope.names and (scope is self or not scope.is_class):
-                values = scope.names[name]
-                return (values[0], scope) if len(values) == 1 else (None, None)
-            scope = scope.parent
-        return None, None
-
-    def knows(self, name: str) -> bool:
-        return name in self.names or (self.parent is not None and self.parent.knows(name))
 
 
 def scan_file(path: Path) -> FileScan:
@@ -142,8 +121,7 @@ class _Scanner:
         self.ignore_lines: set[int] = set()
         self._read_tokens(source)
         self.imports: set[str] = set()
-        self.helper_names: set[str] = set()
-        self.found: list[tuple[ast.Call, _Scope]] = []
+        self.found: list[tuple[ast.Call, Scope]] = []
 
     def _read_tokens(self, source: str) -> None:
         try:
@@ -156,10 +134,13 @@ class _Scanner:
             pass  # ast could read the file; only exact line numbers and comments are lost
 
     def scan(self) -> FileScan:
-        self._visit(self.tree, _Scope(None))
+        self._visit(self.tree, Scope(None))
         result = FileScan()
         for node, scope in self.found:
-            call = self._read_call(node, scope)
+            helper = HELPERS.get(scope.full_name(node.func) or "")
+            if helper is None and not (isinstance(node.func, ast.Attribute) and node.func.attr in METHODS):
+                continue
+            call = self._read_call(node, scope, helper)
             if call is None:
                 result.skipped_calls += 1
             else:
@@ -169,24 +150,26 @@ class _Scanner:
 
     # --- walking the code: which names get which values ---
 
-    def _visit(self, node: ast.AST, scope: _Scope) -> None:
+    def _visit(self, node: ast.AST, scope: Scope) -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-            inner = _Scope(scope)
+            inner = Scope(scope)
             if not isinstance(node, ast.Lambda):
                 scope.bind(node.name, None)
                 self._visit_all(node.decorator_list, scope)
             arguments = node.args
             self._visit_all([*arguments.defaults, *[d for d in arguments.kw_defaults if d]], scope)
-            for argument in ast.walk(arguments):
-                if isinstance(argument, ast.arg):
-                    inner.bind(argument.arg, None)
+            for argument in [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]:
+                inner.bind(argument.arg, argument)
+            for collected in (arguments.vararg, arguments.kwarg):  # the hint is for each item, not for the name
+                if collected:
+                    inner.bind(collected.arg, None)
             self._visit_all([node.body] if isinstance(node, ast.Lambda) else node.body, inner)
         elif isinstance(node, ast.ClassDef):
             scope.bind(node.name, None)
             self._visit_all([*node.decorator_list, *node.bases, *node.keywords], scope)
-            self._visit_all(node.body, _Scope(scope, is_class=True))
+            self._visit_all(node.body, Scope(scope, is_class=True))
         elif isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
-            self._visit_all(ast.iter_child_nodes(node), _Scope(scope))
+            self._visit_all(ast.iter_child_nodes(node), Scope(scope))
         elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             for target in targets:
@@ -200,7 +183,7 @@ class _Scanner:
         else:
             self._visit_other(node, scope)
 
-    def _visit_other(self, node: ast.AST, scope: _Scope) -> None:
+    def _visit_other(self, node: ast.AST, scope: Scope) -> None:
         if isinstance(node, (ast.Global, ast.Nonlocal)):
             scope.outer_names.update(node.names)
         elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
@@ -214,43 +197,35 @@ class _Scanner:
             if captured:
                 scope.bind(captured, None)
         elif isinstance(node, ast.Call):
-            if self._is_helper(node.func):
-                raise NotImplementedError("calls to the sqlvouch helpers are checked from step 3")
-            if isinstance(node.func, ast.Attribute) and node.func.attr in METHODS:
-                self.found.append((node, scope))
+            self.found.append((node, scope))
         self._visit_all(ast.iter_child_nodes(node), scope)
 
-    def _visit_all(self, nodes: Union[Sequence[ast.AST], Iterator[ast.AST]], scope: _Scope) -> None:
+    def _visit_all(self, nodes: Union[Sequence[ast.AST], Iterator[ast.AST]], scope: Scope) -> None:
         for node in nodes:
             self._visit(node, scope)
 
-    def _read_import(self, node: Union[ast.Import, ast.ImportFrom], scope: _Scope) -> None:
+    def _read_import(self, node: Union[ast.Import, ast.ImportFrom], scope: Scope) -> None:
         for alias in node.names:
-            scope.bind(alias.asname or alias.name.split(".")[0], alias)
             if isinstance(node, ast.Import):
-                self.imports.add(alias.name.split(".")[0])
+                first = alias.name.split(".")[0]
+                self.imports.add(first)
+                scope.bind(alias.asname or first, Imported(alias.name if alias.asname else first))
+            else:
+                scope.bind(alias.asname or alias.name, Imported(f"{'.' * node.level}{node.module or ''}.{alias.name}"))
         if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
             self.imports.add(node.module.split(".")[0])
-            if node.module == "sqlvouch":
-                self.helper_names.update(a.asname or a.name for a in node.names if a.name in HELPERS)
-
-    def _is_helper(self, function: ast.expr) -> bool:
-        if isinstance(function, ast.Name):
-            return function.id in self.helper_names
-        return (
-            isinstance(function, ast.Attribute)
-            and function.attr in HELPERS
-            and isinstance(function.value, ast.Name)
-            and function.value.id == "sqlvouch"
-            and "sqlvouch" in self.imports
-        )
 
     # --- reading one call ---
 
-    def _read_call(self, node: ast.Call, scope: _Scope) -> Optional[Call]:
+    def _read_call(self, node: ast.Call, scope: Scope, helper: Optional[str]) -> Optional[Call]:
         """``None`` if the call does not look like it has anything to do with SQL."""
         near_database = bool(self.imports & (KNOWN_DRIVERS | OTHER_DRIVERS))
-        query = node.args[0] if node.args else _keyword(node, "query", "sql", "command")
+        if helper:
+            if any(k.arg == "returns" for k in node.keywords) and helper != "execute":
+                raise NotImplementedError("returns= is checked from step 4")
+            query = node.args[1] if len(node.args) > 1 else _keyword(node, "query")
+        else:
+            query = node.args[0] if node.args else _keyword(node, "query", "sql", "command")
         if query is None:
             return None
         text = self._text(query, scope)
@@ -264,15 +239,17 @@ class _Scanner:
             kind = sqltext.classify(sqltext.tokenize(text.value), near_database)
             if kind == "not-sql":
                 return None
-        style = self._style(node, text)
+        style = "helper" if helper else self._style(node, text)
         lines = {*range(node.lineno, (node.end_lineno or node.lineno) + 1), *(text.lines if text else ())}
         return Call(
             line=node.lineno,
             style=style,
             text=text,
             kind=kind,
-            values=self._values(node, style, text),
+            values=self._helper_values(node, scope) if helper else self._values(node, style, scope),
             ignored=bool(lines & self.ignore_lines),
+            helper=helper,
+            missing_position=helper is not None and len(node.args) < 2,
             other_file_name=self._other_file_name(query, scope) if text is None else None,
         )
 
@@ -288,7 +265,7 @@ class _Scanner:
             return "psycopg"
         return "asyncpg" if asyncpg or node.func.attr in ASYNCPG_ONLY or has_dollar else "psycopg"
 
-    def _text(self, node: ast.AST, scope: _Scope, depth: int = 0) -> Optional[Text]:
+    def _text(self, node: ast.AST, scope: Scope, depth: int = 0) -> Optional[Text]:
         """The plain text of an expression, or ``None`` if it is only known while the program runs."""
         if depth > 20:  # such as a = b; b = a
             return None
@@ -305,7 +282,7 @@ class _Scanner:
             return Text(value, [node.lineno] * len(value))
         if isinstance(node, ast.Name):
             found, found_in = scope.find(node.id)
-            return self._text(found, found_in, depth + 1) if found is not None and found_in is not None else None
+            return self._text(found, found_in, depth + 1) if isinstance(found, ast.AST) and found_in else None
         return None
 
     def _lines(self, node: ast.Constant, value: str) -> list[int]:
@@ -343,7 +320,7 @@ class _Scanner:
     def _column(self, line: int, utf8_offset: int) -> int:
         return len(self.source_lines[line - 1].encode()[:utf8_offset].decode("utf-8", "ignore"))
 
-    def _visible_start(self, node: Optional[ast.AST], scope: Optional[_Scope], depth: int = 0) -> Optional[str]:
+    def _visible_start(self, node: Binding, scope: Optional[Scope], depth: int = 0) -> Optional[str]:
         """The first plain text in an expression such as ``f"SELECT {x}"`` or ``SQL("SELECT").format(x)``."""
         if node is None or scope is None or depth > 20:
             return None
@@ -364,10 +341,10 @@ class _Scanner:
             return in_function or (self._visible_start(node.args[0], scope, depth + 1) if node.args else None)
         return None
 
-    def _other_file_name(self, node: ast.expr, scope: _Scope) -> Optional[str]:
+    def _other_file_name(self, node: ast.expr, scope: Scope) -> Optional[str]:
         """How the code writes the query, such as ``queries.GET_USER``, if it is imported."""
-        found: Optional[ast.AST] = node
-        found_in: Optional[_Scope] = scope
+        found: Binding = node
+        found_in: Optional[Scope] = scope
         for _ in range(20):
             while isinstance(found, ast.Attribute):
                 found = found.value
@@ -376,13 +353,21 @@ class _Scanner:
             if not found_in.knows(found.id):
                 return ast.unparse(node) if found_in.knows("*") else None
             found, found_in = found_in.find(found.id)
-            if isinstance(found, ast.alias):
+            if isinstance(found, Imported):
                 return ast.unparse(node)
         return None
 
     # --- the values passed with the query ---
 
-    def _values(self, node: ast.Call, style: Style, text: Optional[Text]) -> tuple[Values, ...]:
+    def _helper_values(self, node: ast.Call, scope: Scope) -> tuple[Values, ...]:
+        if any(k.arg is None for k in node.keywords) or any(isinstance(a, ast.Starred) for a in node.args):
+            return (HIDDEN,)
+        if len(node.args) > 2:
+            return (Values(count=len(node.args) - 2),)
+        types = {k.arg: type_of_value(k.value, scope) for k in node.keywords if k.arg}
+        return (Values(names=frozenset(types), named_types=types),)
+
+    def _values(self, node: ast.Call, style: Style, scope: Scope) -> tuple[Values, ...]:
         assert isinstance(node.func, ast.Attribute)
         many = node.func.attr == "executemany"
         rest = node.args[1:]
@@ -394,21 +379,28 @@ class _Scanner:
         if passed is None or (isinstance(passed, ast.Constant) and passed.value is None):
             return NONE_PASSED
         if not many:
-            return (_read_values(passed),)
+            return (_read_values(passed, scope),)
         if isinstance(passed, (ast.List, ast.Tuple)):
-            rows = [_read_values(row) for row in passed.elts]
-            return tuple(Values(r.count, r.names, i) for i, r in enumerate(rows, 1)) or (HIDDEN,)
+            rows = [_read_values(row, scope) for row in passed.elts]
+            return tuple(replace(r, row=i) for i, r in enumerate(rows, 1)) or (HIDDEN,)
         if isinstance(passed, (ast.ListComp, ast.GeneratorExp)):
-            return (_read_values(passed.elt),)
+            return (_read_values(passed.elt, Scope(None)),)  # its names belong to the loop, so show no types
         return (HIDDEN,)
 
 
-def _read_values(node: ast.expr) -> Values:
+def _read_values(node: ast.expr, scope: Scope) -> Values:
     if isinstance(node, (ast.Tuple, ast.List)):
-        return HIDDEN if any(isinstance(e, ast.Starred) for e in node.elts) else Values(count=len(node.elts))
+        if any(isinstance(e, ast.Starred) for e in node.elts):
+            return HIDDEN
+        return Values(count=len(node.elts), types=tuple(type_of_value(e, scope) for e in node.elts))
     if isinstance(node, ast.Dict):
-        names = [k.value for k in node.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)]
-        return Values(names=frozenset(names)) if len(names) == len(node.keys) else HIDDEN
+        types = {
+            key.value: type_of_value(value, scope)
+            for key, value in zip(node.keys, node.values)
+            if isinstance(key, ast.Constant) and isinstance(key.value, str)
+        }
+        plain = all(isinstance(k, ast.Constant) and isinstance(k.value, str) for k in node.keys)
+        return Values(names=frozenset(types), named_types=types) if plain else HIDDEN
     return HIDDEN
 
 

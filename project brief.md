@@ -31,10 +31,21 @@ def get_user(conn, user_id: int):
     return fetch_one(conn, "SELECT id, name, email FROM users WHERE id = :user_id",
                      user_id=user_id)
 ```
-- `fetch_one` returns a dict or `None`, `fetch_all` returns a list of dicts, `execute` returns the number of rows changed.
+- `fetch_one` returns a dict or `None`, `fetch_all` returns a list of dicts, `execute` returns the number of rows changed, or 0 if PostgreSQL gives no number (`CREATE TABLE`).
+- These raise a clear error instead of losing data silently: two result columns with the same name (`u.id, o.id`), reading rows from a statement that returns none (`UPDATE` without `RETURNING`), and `fetch_one` matching more than one row. The statement has already run by then, so the message and the documentation say so, and say whether the changes are saved or can be rolled back.
+- A missing or extra value name raises an error before anything is sent.
+- `conn` and `query` are positional-only, so values may be called `:conn` and `:query`. `:returns` gives a clear error.
+- `%` needs no doubling in a helper. Writing `%s`, `%(name)s` or `$1` in a helper gives an error that says to use `:name`.
 - `conn` is the developer's own psycopg 3 connection. The helpers do not open, commit or close it.
 - Values are sent as driver parameters, never pasted into the SQL.
 - The checker also checks value **types** when it can see them: a literal, or a function argument with a type hint (`user_id: int` above). Otherwise it says "type unchecked".
+  - It gives PostgreSQL the visible types when preparing, as psycopg does. psycopg picks the size of an `int` from its value, so an `int` hint is an error only if every size fails.
+  - A type hint counts only if the argument is never changed in the function.
+  - Known types: `int`, `float`, `str`, `bool`, `bytes`, `Decimal`, `date`, `datetime`, `time`, `timedelta`, `UUID`, lists of these, and `X | None`.
+  - `str` is an error only for number columns. For dates, UUIDs, booleans, JSON and enums it is "type unchecked", because text such as `2026-01-01` works. The same goes for text that the query itself converts (`:a::int`).
+  - Warn when a value may be `None` and the query would then fail, as in `(:a IS NULL OR id = :a)`. `:a::int IS NULL` works.
+- Plain psycopg calls use the visible types too, but a type that is not visible does not make them "partial". asyncpg has its own type rules and is left out.
+- For a list with `IN`, the message says to write `= ANY(:ids)`.
 
 ### Level 3: check what comes back (optional)
 ```python

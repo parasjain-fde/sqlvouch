@@ -6,6 +6,4 @@ The marks are strict: once the feature works, the test fails until its mark is r
 
 import pytest
 
-step_2 = pytest.mark.xfail(strict=True, raises=NotImplementedError, reason="built in step 2 (checker)")
-step_3 = pytest.mark.xfail(strict=True, raises=NotImplementedError, reason="built in step 3 (helpers and values)")
 step_4 = pytest.mark.xfail(strict=True, raises=NotImplementedError, reason="built in step 4 (returns=)")

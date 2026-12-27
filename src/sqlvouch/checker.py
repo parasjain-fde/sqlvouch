@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
+from dataclasses import replace
 from typing import Optional, Protocol
 
 from sqlvouch import sqltext
-from sqlvouch.postgres import Postgres, Problem
+from sqlvouch.postgres import Answer, Postgres
 from sqlvouch.results import Finding, QueryResult, checked, unchecked
 from sqlvouch.scanner import Call, Values
 from sqlvouch.sqltext import Converted, PlaceholderError
+from sqlvouch.valuetypes import PyType
 
 
 class Database(Protocol):
@@ -17,7 +19,9 @@ class Database(Protocol):
 
     description: str
 
-    def check(self, query: Converted, created: Collection[str]) -> Optional[Problem]: ...
+    def check(
+        self, query: Converted, created: Collection[str], types: Optional[Sequence[Optional[PyType]]] = None
+    ) -> Answer: ...
 
     def close(self) -> None: ...
 
@@ -75,6 +79,8 @@ def check_call(database: Database, call: Call, created: Collection[str]) -> tupl
     text = call.text.value
     numbered = sqltext.highest_dollar(sqltext.tokenize(text))
     findings: list[Finding] = []
+    if call.style == "helper":
+        return _check_helper(database, call, text, created)
     if call.style == "asyncpg":
         query = Converted(text)
         findings += _compare_values(call.values, numbered, None)
@@ -93,6 +99,24 @@ def check_call(database: Database, call: Call, created: Collection[str]) -> tupl
             return checked([Finding("bad-placeholder", "error", str(error))]), call.line
         findings += _compare_values(call.values, len(query.written), query.names)
     return _ask(database, query, created, findings, call)
+
+
+def _check_helper(database: Database, call: Call, text: str, created: Collection[str]) -> tuple[QueryResult, int]:
+    if call.missing_position:
+        message = f"write the connection and the query first, without names: {call.helper}(conn, query, ...)"
+        return checked([Finding("wrong-value-name", "error", message)]), call.line
+    tokens = sqltext.tokenize(text)
+    values = call.values[0]
+    hidden = values.names is None and values.count is None
+    mistake = sqltext.mistake_in_helper_call(tokens, None if values.names is None else sorted(values.names))
+    if mistake and mistake[0] != "wrong-value-name":
+        return checked([Finding(mistake[0], "error", mistake[1])]), call.line
+    findings = [Finding(mistake[0], "error", mistake[1])] if mistake else []
+    if values.count is not None:
+        findings = [_wrong_name("pass values by name, such as user_id=5")]
+    elif hidden and any(t.kind == "colon" for t in tokens):
+        findings = _compare_values(call.values, 0, None)
+    return _ask(database, sqltext.convert_colons(text, tokens), created, findings, call)
 
 
 def _check_without_values(
@@ -120,15 +144,52 @@ def _ask(
     if "\0" in query.sql:
         return unchecked("unusable-text", "the text has a zero character, which PostgreSQL does not accept"), line
 
-    problem = database.check(query, created)
+    answer = Answer()
+    row = None
+    for row, types in _types(query, call, findings):
+        answer = database.check(query, created, types)
+        if answer.problem or answer.notes:
+            break
+    problem = answer.problem
     if problem is not None:
+        if row:
+            problem = replace(problem, finding=replace(problem.finding, message=f"{problem.finding.message} (row {row})"))
         if call and call.text and problem.position is not None and call.text.lines:
             line = call.text.lines[min(problem.position, len(call.text.lines) - 1)]
         if problem.finding.level == "unchecked" and not any(f.level == "error" for f in findings):
             return QueryResult("unchecked", (problem.finding,)), line
         findings = [problem.finding, *findings]
-    findings = [*findings, *_missing_where(query.sql)]
+    findings = [*findings, *_result_mistakes(call, answer.columns), *_missing_where(query.sql)]
+    is_helper = call is not None and call.style == "helper"
+    findings += [n for n in answer.notes if is_helper or n.level != "unchecked"]
     return checked(findings), line
+
+
+def _types(
+    query: Converted, call: Optional[Call], findings: Sequence[Finding]
+) -> list[tuple[Optional[int], Optional[list[Optional[PyType]]]]]:
+    """The value types to check, one entry for each row in the call. Rows with the same types appear once."""
+    rows: dict[str, tuple[Optional[int], Optional[list[Optional[PyType]]]]] = {}
+    if call and call.style in ("psycopg", "helper") and not findings:
+        for values in call.values:
+            types: list[Optional[PyType]]
+            if values.names is not None:
+                types = [values.named_types.get(name) for name in query.names or ()]
+            else:
+                types = list(values.types) or [None] * len(query.written)
+            rows.setdefault(repr(types), (values.row, types))
+    return list(rows.values()) or [(None, None)]
+
+
+def _result_mistakes(call: Optional[Call], columns: Optional[Sequence[str]]) -> list[Finding]:
+    """What the helpers would refuse only after the statement has run."""
+    if call is None or call.helper not in ("fetch_one", "fetch_all") or columns is None:
+        return []
+    if not columns:
+        message = "this statement returns no rows. Add RETURNING, or use execute"
+        return [Finding("returns-no-rows", "error", message)]
+    repeated = sqltext.first_repeated(columns)
+    return [Finding("duplicate-column", "error", sqltext.SAME_NAME.format(repeated))] if repeated else []
 
 
 def _missing_where(sql: str) -> list[Finding]:

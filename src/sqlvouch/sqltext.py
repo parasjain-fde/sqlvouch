@@ -7,7 +7,7 @@ questions PostgreSQL cannot, such as "is this text SQL at all?".
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from difflib import get_close_matches
 from typing import Literal, Optional
@@ -26,6 +26,7 @@ SCHEMA_OBJECTS = set(
 )
 OFTEN_MISSPELLED = ["SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "VALUES"]
 
+# As in PostgreSQL, every character outside ASCII can be part of a name.
 _TOKEN = re.compile(
     r"""
     (?P<space>\s+|--[^\n]*)
@@ -36,8 +37,8 @@ _TOKEN = re.compile(
   | (?P<dollar>\$\d+)
   | (?P<percent>%\([^)]*\)[sbt] | %[sbt](?!\w))
   | (?P<cast>::|:=)
-  | (?P<colon>(?<![\w\])]):[^\W\d]\w*)
-  | (?P<word>[^\W\d][\w$]*)
+  | (?P<colon>(?<![\w\])\x80-\U0010ffff]):[a-zA-Z_\x80-\U0010ffff][\w\x80-\U0010ffff]*)
+  | (?P<word>[a-zA-Z_\x80-\U0010ffff][\w$\x80-\U0010ffff]*)
   | (?P<number>\d[\w.]*)
   | (?P<symbol>.)
     """,
@@ -269,6 +270,47 @@ def convert_colons(sql: str, tokens: Sequence[Token]) -> Converted:
                 names.append(token.text)
             pieces.append((token.start, token.start + len(token.text), f"${names.index(token.text) + 1}"))
     return _replace(sql, pieces, names, [n[1:] for n in names])
+
+
+# --- the sqlvouch helpers ---
+
+SAME_NAME = 'two result columns have the same name, "{0}", so one would be lost. Rename one, such as AS {0}_2'
+
+
+def first_repeated(names: Sequence[str]) -> Optional[str]:
+    return next((name for i, name in enumerate(names) if name in names[:i]), None)
+
+
+def mistake_in_helper_call(tokens: Sequence[Token], passed: Optional[Collection[str]]) -> Optional[tuple[str, str]]:
+    """A code and a message if the values do not fit the query. ``passed=None``: the values are not visible."""
+    for token in tokens:
+        if token.kind in ("percent", "dollar"):
+            name = token.text[2:-2] if token.text.startswith("%(") else "name"
+            return "bad-placeholder", f"write :{name} instead of {token.text} in the sqlvouch helpers"
+    names = list(dict.fromkeys(t.text[1:] for t in tokens if t.kind == "colon"))
+    if "returns" in names:
+        return "reserved-name", "a value cannot be called :returns, because returns= has its own meaning. Please rename it"
+    if passed is None:
+        return None
+    missing = [f":{n}" for n in names if n not in passed]
+    extra = [n for n in passed if n not in names]
+    problems = []
+    if missing:
+        problems.append(f"a value is missing for {' and '.join(missing)}")
+    if extra:
+        problems.append(f"the query does not use {' and '.join(extra)}")
+    return ("wrong-value-name", ", and ".join(problems)) if problems else None
+
+
+def for_psycopg(sql: str, tokens: Sequence[Token]) -> str:
+    """Turn ``:name`` into ``%(name)s``. psycopg wants ``%%`` for a plain ``%``, but only if there are values."""
+    out = []
+    last = 0
+    for token in tokens:
+        if token.kind == "colon":
+            out += [sql[last : token.start].replace("%", "%%"), f"%({token.text[1:]})s"]
+            last = token.start + len(token.text)
+    return "".join([*out, sql[last:].replace("%", "%%")]) if out else sql
 
 
 def _replace(
