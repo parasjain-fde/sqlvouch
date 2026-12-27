@@ -1,6 +1,6 @@
 # Practice data plan
 
-**Status:** agreed sizes and live activity. Not built yet. Build starts after PostgreSQL 16 is installed and `testbeds\load_all.ps1` shows nine `OK` lines.
+**Status:** built. Full size measured at 948 MB on PostgreSQL 16. See `testbeds/README.md` for the commands.
 
 ## Goal
 Nine databases that behave like live systems, about 1 GB together, for testing sqlvouch.
@@ -10,7 +10,7 @@ Nine databases that behave like live systems, about 1 GB together, for testing s
 - Runs only on `localhost`, only on databases whose names start with `sv_`.
 - GitHub holds the scripts, never the generated data.
 
-## Target rows
+## Rows (sizes below were the first estimates)
 
 | Database | Size (estimate) | Rows |
 |---|---|---|
@@ -24,8 +24,8 @@ Nine databases that behave like live systems, about 1 GB together, for testing s
 | sv_museum_legacy | 25 MB | Gallery 40; Artefact 40,000; movement_log 200,000; loan_out 3,000 |
 | sv_seed_vault | 15 MB | variety 600; keeper 8,000; loan 120,000 |
 
-## How it will be built
-- One Python script, `testbeds\generate.py`, using psycopg's bulk copy.
+## How it is built
+- One Python script, `testbeds\generate.py`, using psycopg; the rows are generated inside PostgreSQL.
 - The existing `.sql` files stay as they are for table structure and the small data.
 - `--size small`: the current data, for quick automatic tests.
 - `--size full`: the rows above, for your laptop.
@@ -46,13 +46,6 @@ Nine databases that behave like live systems, about 1 GB together, for testing s
 - Hospital: new admissions, vital readings and discharges.
 - Speed is adjustable (default about 5 changes a second).
 - Optional `--hold-locks`: keeps a change open for a few seconds now and then, to test how a risky change behaves on a busy table.
-
-## Order of work
-1. Add a 2027 partition to space telemetry. The current ones end on 31 December 2026.
-2. Build the generator for the online store and check it.
-3. Add the other eight databases.
-4. Build the live activity script.
-5. Measure sizes and adjust row counts.
 
 ## Done when
 - No table is empty.

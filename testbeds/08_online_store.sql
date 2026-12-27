@@ -57,3 +57,8 @@ INSERT INTO order_items SELECT o, 1+(o+n*17)%300, 1+(o+n)%4, 49+((1+(o+n*17)%300
 INSERT INTO payments (order_id,amount,method,paid_at)
 SELECT o.id, sum(i.quantity*i.unit_price), (ARRAY['upi','card','cod'])[1+(o.id%3)::int], o.ordered_at
 FROM orders o JOIN order_items i ON i.order_id=o.id WHERE o.status IN ('paid','shipped','delivered') GROUP BY o.id;
+CREATE INDEX ON addresses (customer_id);
+CREATE INDEX ON orders (customer_id);
+CREATE INDEX ON orders (ordered_at);
+CREATE INDEX ON order_items (product_id);
+CREATE INDEX ON payments (order_id);

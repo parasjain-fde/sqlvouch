@@ -51,3 +51,6 @@ INSERT INTO assignment SELECT e, 1+(e+n)%30, 25*n FROM generate_series(1,800) e,
 INSERT INTO leave_request (employee_id,from_date,to_date,status)
 SELECT 1+g%800, date '2026-01-01'+g%300, date '2026-01-03'+g%300, (ARRAY['pending','approved','rejected'])[1+g%3]
 FROM generate_series(1,1500) g;
+CREATE INDEX ON employee (department_id);
+CREATE INDEX ON employee (manager_id);
+CREATE INDEX ON leave_request (employee_id, from_date);

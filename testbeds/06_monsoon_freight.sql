@@ -41,3 +41,5 @@ INSERT INTO wagon_load (train_no, run_date, cargo, tonnes, insured)
 SELECT train_no, run_date, (ARRAY['coal','grain','cement','steel','salt'])[1 + (train_no + n) % 5], 20 + (train_no*n) % 60,
        (ARRAY[true,false,NULL])[1 + (train_no+n) % 3]
 FROM service, generate_series(1,14) n;
+CREATE INDEX ON wagon_load (train_no, run_date);
+CREATE INDEX ON halt (station);

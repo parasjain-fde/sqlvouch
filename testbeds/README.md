@@ -15,3 +15,19 @@ Nine made-up databases, so sqlvouch is not built around one shape of data. 01-06
 | sv_retail_bank | Accounts and transactions | money, a separate audit schema, partial index, long history |
 
 Load them: `powershell -ExecutionPolicy Bypass -File testbeds\load_all.ps1`
+
+## Full-size data (about 950 MB)
+From the project folder, with the virtual environment active:
+
+```
+pip install -r testbeds\requirements.txt
+python testbeds\generate.py
+```
+
+It deletes and rebuilds the nine `sv_` databases. `--only online_store` rebuilds one; `--size small` goes back to the small data.
+
+## Live activity
+```
+python testbeds\live.py
+```
+Keeps changing the store, bank, freight and hospital databases until you press Ctrl+C. Options: `--rate 20` (changes per second), `--hold-locks` (keeps a change open for 3 seconds now and then).

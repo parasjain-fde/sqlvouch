@@ -39,3 +39,4 @@ FROM generate_series(1,2000) g;
 CREATE MATERIALIZED VIEW mission.daily_signal AS
   SELECT probe_code, received_at::date AS day, avg(signal_db) AS avg_db, count(*) AS frames
   FROM mission.telemetry GROUP BY 1,2;
+CREATE TABLE mission.telemetry_2027 PARTITION OF mission.telemetry FOR VALUES FROM ('2027-01-01') TO ('2028-01-01');
