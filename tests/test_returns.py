@@ -516,7 +516,7 @@ HAND_WRITTEN = [
 FROM_18 = [
     "UPDATE parent SET size = 5 RETURNING old.id AS a, new.id AS b",
     "INSERT INTO parent (id, name) VALUES (60, 'x') RETURNING old.id AS a, new.id AS b",
-    "MERGE INTO parent p USING child c ON c.cid = p.id + 90 WHEN NOT MATCHED BY SOURCE THEN DELETE RETURNING p.id, c.cid",
+    "MERGE INTO parent p USING child c ON c.cid = p.id + 90 WHEN NOT MATCHED BY SOURCE THEN UPDATE SET size = 1 RETURNING p.id, c.cid",
 ]
 
 
