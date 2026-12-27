@@ -8,9 +8,10 @@ on:
 permissions:
   contents: read
 
+# Ubuntu 24.04 is the newest version for which GitHub offers Python 3.9.
 jobs:
   types-and-build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -23,7 +24,7 @@ jobs:
 
   tests:
     name: Python ${{ matrix.python }}, PostgreSQL ${{ matrix.postgres }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
