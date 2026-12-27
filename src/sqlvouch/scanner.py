@@ -81,6 +81,8 @@ class Call:
     """Set if the query is imported from another file: how this call refers to it."""
     helper: Optional[str] = None
     """Which sqlvouch helper is called, if any."""
+    returns: Optional[tuple[ast.expr, Scope]] = None
+    """What is passed as ``returns=``, and where its names are looked up."""
     missing_position: bool = False
     """A helper is called with ``query=``, but it takes the connection and the query by position."""
 
@@ -89,6 +91,8 @@ class Call:
 class FileScan:
     calls: list[Call] = field(default_factory=list)
     skipped_calls: int = 0
+    scope: Scope = field(default_factory=lambda: Scope(None))
+    """The names at the top level of the file."""
 
 
 def scan_file(path: Path) -> FileScan:
@@ -134,8 +138,8 @@ class _Scanner:
             pass  # ast could read the file; only exact line numbers and comments are lost
 
     def scan(self) -> FileScan:
-        self._visit(self.tree, Scope(None))
         result = FileScan()
+        self._visit(self.tree, result.scope)
         for node, scope in self.found:
             helper = HELPERS.get(scope.full_name(node.func) or "")
             if helper is None and not (isinstance(node.func, ast.Attribute) and node.func.attr in METHODS):
@@ -165,9 +169,10 @@ class _Scanner:
                     inner.bind(collected.arg, None)
             self._visit_all([node.body] if isinstance(node, ast.Lambda) else node.body, inner)
         elif isinstance(node, ast.ClassDef):
-            scope.bind(node.name, None)
+            scope.bind(node.name, node)
             self._visit_all([*node.decorator_list, *node.bases, *node.keywords], scope)
-            self._visit_all(node.body, Scope(scope, is_class=True))
+            scope.classes[node] = Scope(scope, is_class=True)
+            self._visit_all(node.body, scope.classes[node])
         elif isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
             self._visit_all(ast.iter_child_nodes(node), Scope(scope))
         elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
@@ -211,7 +216,8 @@ class _Scanner:
                 self.imports.add(first)
                 scope.bind(alias.asname or first, Imported(alias.name if alias.asname else first))
             else:
-                scope.bind(alias.asname or alias.name, Imported(f"{'.' * node.level}{node.module or ''}.{alias.name}"))
+                before = "." * node.level + (f"{node.module}." if node.module else "")
+                scope.bind(alias.asname or alias.name, Imported(before + alias.name))
         if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
             self.imports.add(node.module.split(".")[0])
 
@@ -221,8 +227,6 @@ class _Scanner:
         """``None`` if the call does not look like it has anything to do with SQL."""
         near_database = bool(self.imports & (KNOWN_DRIVERS | OTHER_DRIVERS))
         if helper:
-            if any(k.arg == "returns" for k in node.keywords) and helper != "execute":
-                raise NotImplementedError("returns= is checked from step 4")
             query = node.args[1] if len(node.args) > 1 else _keyword(node, "query")
         else:
             query = node.args[0] if node.args else _keyword(node, "query", "sql", "command")
@@ -246,7 +250,8 @@ class _Scanner:
             style=style,
             text=text,
             kind=kind,
-            values=self._helper_values(node, scope) if helper else self._values(node, style, scope),
+            values=self._helper_values(node, scope, helper) if helper else self._values(node, style, scope),
+            returns=self._returns(node, scope, helper),
             ignored=bool(lines & self.ignore_lines),
             helper=helper,
             missing_position=helper is not None and len(node.args) < 2,
@@ -359,12 +364,18 @@ class _Scanner:
 
     # --- the values passed with the query ---
 
-    def _helper_values(self, node: ast.Call, scope: Scope) -> tuple[Values, ...]:
+    def _returns(self, node: ast.Call, scope: Scope, helper: Optional[str]) -> Optional[tuple[ast.expr, Scope]]:
+        found = _keyword(node, "returns") if helper in ("fetch_one", "fetch_all") else None
+        return None if found is None or (isinstance(found, ast.Constant) and found.value is None) else (found, scope)
+
+    def _helper_values(self, node: ast.Call, scope: Scope, helper: str) -> tuple[Values, ...]:
         if any(k.arg is None for k in node.keywords) or any(isinstance(a, ast.Starred) for a in node.args):
             return (HIDDEN,)
         if len(node.args) > 2:
             return (Values(count=len(node.args) - 2),)
         types = {k.arg: type_of_value(k.value, scope) for k in node.keywords if k.arg}
+        if helper != "execute":
+            types.pop("returns", None)
         return (Values(names=frozenset(types), named_types=types),)
 
     def _values(self, node: ast.Call, style: Style, scope: Scope) -> tuple[Values, ...]:

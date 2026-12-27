@@ -16,6 +16,7 @@ from sqlvouch import sqltext
 from sqlvouch.checker import Database, check_call
 from sqlvouch.postgres import Postgres
 from sqlvouch.project import find_files, read_exclude
+from sqlvouch.resulttypes import ResultTypes
 from sqlvouch.results import QueryResult, SetupError, Status, unchecked
 from sqlvouch.scanner import FileScan, UnreadableFile, scan_file
 
@@ -80,12 +81,12 @@ def check_folder(folder: Path, exclude: set[str], database: Database) -> Report:
     files = find_files(folder, exclude)
     report = Report(database.description, skipped_folders=files.skipped_folders)
 
-    scans: list[tuple[str, FileScan]] = []
+    scans: list[tuple[Path, FileScan]] = []
     unreadable: list[Located] = []
     for path in files.paths:
         name = path.relative_to(folder).as_posix()
         try:
-            scans.append((name, scan_file(path)))
+            scans.append((path, scan_file(path)))
         except UnreadableFile as error:
             result = unchecked("unreadable-file", f"this file was not checked: {error}")
             unreadable.append(Located(name, error.line, result, is_query=False))
@@ -93,10 +94,12 @@ def check_folder(folder: Path, exclude: set[str], database: Database) -> Report:
     # Read every file first: one file may create a table that another one uses.
     texts = [call.text.value for _, scan in scans for call in scan.calls if call.text]
     created = {name for text in texts for name in sqltext.created_names(sqltext.tokenize(text))}
-    for name, scan in scans:
+    result_types = ResultTypes({path: scan.scope for path, scan in scans}, folder)
+    for path, scan in scans:
+        name = path.relative_to(folder).as_posix()
         report.skipped_calls += scan.skipped_calls
         for call in scan.calls:
-            result, line = check_call(database, call, created)
+            result, line = check_call(database, call, created, result_types.read(call.returns, path))
             report.results.append(Located(name, line, result))
     report.results = sorted(report.results + unreadable, key=lambda r: (r.file, r.line))
     return report

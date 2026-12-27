@@ -2,7 +2,7 @@
 
 **sqlvouch checks your SQL before your code runs.** PostgreSQL first, more databases planned.
 
-**Status: in development, not released.** `sqlvouch check` and the three helpers work in this repository. `returns=` is not built yet.
+**Status: in development, not released.** `sqlvouch check`, the three helpers and `returns=` work in this repository.
 
 ## Check your code
 Set the address of a development or test database, then run the check in your project folder:
@@ -35,9 +35,27 @@ def get_user(conn, user_id: int):
 **Some errors come after the statement has run.** These mistakes only show in the result, so an `UPDATE ... RETURNING` has already changed rows when `ResultError` is raised:
 - `fetch_one` matches more than one row;
 - two result columns have the same name;
-- `fetch_one` or `fetch_all` is used on a statement that returns no rows.
+- `fetch_one` or `fetch_all` is used on a statement that returns no rows;
+- the result does not fit `returns=` (see below).
 
-The changes are not saved until you commit, so `conn.rollback()` undoes them. In autocommit mode they are saved at once. The error message says which one applies. `sqlvouch check` finds the last two before your code runs.
+The changes are not saved until you commit, so `conn.rollback()` undoes them. In autocommit mode they are saved at once. The error message says which one applies. `sqlvouch check` finds most of these before your code runs, but not `fetch_one` matching several rows, which depends on your data.
+
+## Check what comes back (optional)
+```python
+@dataclass
+class User:
+    id: int
+    name: str
+    email: Optional[str]
+
+user = fetch_one(conn, "SELECT id, name, email FROM users WHERE id = :id", returns=User, id=5)
+total = fetch_one(conn, "SELECT count(*) FROM users", returns=int)
+```
+- `sqlvouch check` compares the column names, their types, and whether a column can be empty. It says "partly checked" when it is not sure, for example for a view, a calculation, or a dataclass with an unusual base class.
+- Columns are matched by name. A field with a default may be missing from the query.
+- `numeric` columns arrive as `Decimal`, not `float`.
+- When your code runs, a `None` for a field that does not allow it raises `ResultError`. Other type mistakes are only found by `sqlvouch check`. On Python 3.9, write `Optional[str]`: a field written as `str | None` cannot be read there, so it is not checked.
+- **`None` can mean two things** with a single type: `fetch_one(conn, "SELECT email ...", returns=str)` gives `None` when there is no such user, and also when the user has no email. Use a dataclass to tell them apart.
 
 ## What a passing check will not prove
 - **That your app has permission to run the query.** PostgreSQL checks table permissions when a query runs, not when it is prepared, and sqlvouch never runs your query.
@@ -57,4 +75,3 @@ The tests log in as `postgres`, using the `PGPASSWORD` environment variable. The
 - create the user `sqlvouch_limited`, with a new random password on every run and no password in between;
 - give that user read access to the nine practice databases, and change nothing else in them.
 
-Some tests are marked as expected failures (`xfailed`) until the feature they describe is built.

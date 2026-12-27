@@ -52,7 +52,11 @@ def type_of_value(node: ast.AST, scope: Scope, depth: int = 0) -> Optional[PyTyp
         if type(value) in (int, float):
             return PyType(type(value).__name__, literal=-value)  # type: ignore[operator]
         return None
+    if isinstance(node, ast.Dict):
+        return PyType("dict")
     if isinstance(node, ast.List):
+        if node.elts and all(isinstance(e, ast.Dict) for e in node.elts):
+            return PyType("dict", is_list=True)
         items = [type_of_value(e, scope, depth + 1) for e in node.elts]
         names = {i.name if i and not i.is_list and i.literal is not None else None for i in items}
         only = names.pop() if len(names) == 1 else None
@@ -77,6 +81,8 @@ def type_of_hint(node: ast.expr, scope: Scope) -> Optional[PyType]:
         return _union([node.left, node.right], scope)
     if isinstance(node, ast.Subscript):
         outer = scope.full_name(node.value)
+        if outer in ("builtins.dict", "typing.Dict"):
+            return PyType("dict")
         inner = node.slice
         if outer == "typing.Optional":
             return _with_none(type_of_hint(inner, scope))
@@ -86,7 +92,8 @@ def type_of_hint(node: ast.expr, scope: Scope) -> Optional[PyType]:
             item = type_of_hint(inner, scope)
             return PyType(item.name, is_list=True) if item and not item.is_list and not item.optional else None
         return None
-    name = KNOWN.get(scope.full_name(node) or "")
+    full_name = scope.full_name(node) or ""
+    name = "dict" if full_name in ("builtins.dict", "typing.Dict") else KNOWN.get(full_name)
     return PyType(name) if name else None
 
 

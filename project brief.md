@@ -59,6 +59,12 @@ user = fetch_one(conn, "SELECT id, name, email FROM users WHERE id = :user_id",
                  returns=User, user_id=user_id)   # typed as User | None
 ```
 The checker compares the columns, their types and whether they can be empty with `User`. mypy and Pyright see the result type. `returns` is therefore a reserved value name.
+- Columns are matched by name, in any order. An extra column is an error. A missing one is an error unless the field has a default.
+- `numeric` arrives as `Decimal`, so `float` is an error. JSON, enums and the contents of lists are "type unchecked".
+- A dataclass in another file of the same project is read, but never imported or run. A dataclass that cannot be read completely (unusual base classes or decorators, `field(init=False)`, `InitVar`, `__post_init__`) is "partly checked": no pass and no error by guesswork.
+- `fetch_one(..., returns=str)` gives `None` both for "no row" and for "an empty value". Its type is `str | None`, so this is not an error; the documentation says so.
+- In the helper, a wrong `returns` (such as `dict`) raises before anything is sent. Wrong columns, or a `None` for a field (or a `fetch_all` list of single values) that does not allow it, raise `ResultError`, after the statement has run. If a type hint cannot be read at runtime (`str | None` on Python 3.9), that field is not checked. Other type mistakes are found only by `sqlvouch check`.
+- A value with the type hint `dict` gives a warning that suggests `Jsonb(...)`, because psycopg cannot send a plain dict.
 
 ## 3. Version 0.1 scope
 - Python 3.9 to 3.14 (3.15 once the tests pass on it). 3.9 and 3.10 are past end of life, but many projects still run them
@@ -89,7 +95,10 @@ The checker compares the columns, their types and whether they can be empty with
    - Wait at most 5 seconds for a locked table, then report "unchecked".
    - If the values passed are not visible (`execute(query, params)`), check the SQL and report "partial".
    - A missing table is "unchecked", not an error, when the project's own code creates it, or when it exists in another schema. Name that schema in the message.
-5. Work out whether a result column can be empty, including after outer joins (`pg_attribute` plus `EXPLAIN (GENERIC_PLAN)` without `ANALYZE`). Fail only when sure; otherwise say "unknown" (for example, a view, or a column that `WHERE` keeps from being empty). `count(*)` is never empty.
+5. Work out whether a result column can be empty, including after outer joins (the catalogue plus the text of the query). Never use `EXPLAIN`: planning can run the user's own functions, and it needs table permissions. Fail only when sure that an empty value can come back, and pass only when sure that none can; otherwise say "partly checked".
+   - Sure it can: a nullable column, or a table joined with `LEFT JOIN`, in a plain `SELECT` where no `WHERE`, `HAVING` or inner join mentions that column (or, for `LEFT JOIN`, that table), and no foreign key, `CHECK`, trigger, row security or child table could rule it out.
+   - Sure it cannot: a `NOT NULL` column that no outer join, `ROLLUP`, `CUBE` or `GROUPING SETS` can empty, and `count(...)`.
+   - Partly checked: everything else, such as views, calculations, and `RIGHT` and `FULL` joins.
 6. Turn `:name` into the driver's style, ignoring colons in strings, comments, quoted identifiers, dollar-quoted blocks and `::` casts.
 7. Report all errors in one run, with file and line, in plain English. In a query that covers several lines, give the line of the wrong word.
 8. Exit 0 when there are no errors (warnings and "unchecked" also exit 0), 1 on query errors, 2 on setup errors. A missing database address must say exactly what to type.

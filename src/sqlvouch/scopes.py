@@ -25,6 +25,8 @@ class Scope:
     names: dict[str, list[Binding]] = field(default_factory=dict)
     """Each time a name gets a value. ``None``: a value that cannot be followed."""
     outer_names: set[str] = field(default_factory=set)
+    classes: dict[ast.ClassDef, Scope] = field(default_factory=dict)
+    """The inside of each class defined here."""
 
     def bind(self, name: str, value: Binding) -> None:
         if name in self.outer_names:  # global or nonlocal: it changes somewhere else

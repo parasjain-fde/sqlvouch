@@ -10,6 +10,7 @@ import re
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from difflib import get_close_matches
+from functools import lru_cache
 from typing import Literal, Optional
 
 Kind = Literal["word", "quoted", "string", "percent", "colon", "dollar", "symbol"]
@@ -74,6 +75,11 @@ class Token:
 
 def tokenize(sql: str) -> list[Token]:
     """Split SQL into tokens, leaving out spaces and comments."""
+    return list(_tokenize(sql))
+
+
+@lru_cache(maxsize=256)
+def _tokenize(sql: str) -> tuple[Token, ...]:
     tokens: list[Token] = []
     position = depth = 0
     while position < len(sql):
@@ -91,7 +97,7 @@ def tokenize(sql: str) -> list[Token]:
             if text in ("(", "["):
                 depth += 1
         position = match.end()
-    return tokens
+    return tuple(tokens)
 
 
 def _end_of_comment(sql: str, start: int) -> int:
@@ -279,6 +285,19 @@ SAME_NAME = 'two result columns have the same name, "{0}", so one would be lost.
 
 def first_repeated(names: Sequence[str]) -> Optional[str]:
     return next((name for i, name in enumerate(names) if name in names[:i]), None)
+
+
+def columns_mismatch(
+    class_name: str, columns: Sequence[str], accepted: Collection[str], required: Collection[str]
+) -> Optional[str]:
+    missing = [r for r in required if r not in columns]
+    extra = [c for c in columns if c not in accepted]
+    problems = []
+    if missing:
+        problems.append(f"the query does not give {' and '.join(missing)}, which {class_name} needs")
+    if extra:
+        problems.append(f"{class_name} has no field for {' and '.join(extra)}")
+    return ", and ".join(problems) if problems else None
 
 
 def mistake_in_helper_call(tokens: Sequence[Token], passed: Optional[Collection[str]]) -> Optional[tuple[str, str]]:

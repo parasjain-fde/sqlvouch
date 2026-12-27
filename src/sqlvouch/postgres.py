@@ -13,6 +13,7 @@ import psycopg
 from psycopg import pq
 from psycopg.conninfo import conninfo_to_dict
 
+from sqlvouch.emptiness import Emptiness, EmptinessCheck
 from sqlvouch.results import Finding, Level, SetupError
 from sqlvouch.sqltext import Converted, Token, name_at, names_in, tokenize
 from sqlvouch.valuetypes import PyType
@@ -47,7 +48,7 @@ _SENT = {
 }
 _SQL_NAMES = {
     "str": "text", "float": "float8", "bool": "boolean", "bytes": "bytea", "Decimal": "numeric",
-    "datetime": "timestamptz", "timedelta": "interval", "UUID": "uuid", "None": "text",
+    "datetime": "timestamptz", "timedelta": "interval", "UUID": "uuid", "None": "text", "dict": "jsonb",
 }  # fmt: skip
 _WHOLE_NUMBERS = {21, 23, 20, 1005, 1007, 1016}
 _NUMBERS = _WHOLE_NUMBERS | {700, 701, 1700, 1021, 1022, 1231}
@@ -57,6 +58,17 @@ _FIRST_CUSTOM_TYPE = 16384
 # Types a hidden value might have, to find out whether knowing it would help.
 _GUESSES = [20, 1700, 701, 25, 16, 1082, 1114, 1184, 1083, 1186, 2950, 3802, 17, 1016, 1009]
 _MOST_TRIES = 64
+
+# What psycopg 3 makes of PostgreSQL's own types, and which type a list type holds.
+_ARRIVES = {
+    16: "bool", 17: "bytes", 21: "int", 23: "int", 20: "int", 26: "int", 700: "float", 701: "float", 1700: "Decimal",
+    25: "str", 1043: "str", 1042: "str", 19: "str", 1082: "date", 1114: "datetime", 1184: "datetime", 1083: "time",
+    1266: "time", 1186: "timedelta", 2950: "UUID",
+}  # fmt: skip
+_ITEMS = {
+    1000: 16, 1001: 17, 1005: 21, 1007: 23, 1016: 20, 1028: 26, 1021: 700, 1022: 701, 1231: 1700, 1009: 25, 1015: 1043,
+    1014: 1042, 1003: 19, 1182: 1082, 1115: 1114, 1185: 1184, 1183: 1083, 1270: 1266, 1187: 1186, 2951: 2950,
+}  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -76,6 +88,17 @@ class Answer:
     """Smaller things about the values, when the query itself is right."""
     columns: Optional[tuple[str, ...]] = None
     """The names of the result columns. ``None`` if the query is wrong."""
+    prepared: Optional[_Prepared] = None
+
+
+@dataclass(frozen=True)
+class ResultColumn:
+    name: str
+    arrives: Optional[str]
+    """The Python type psycopg makes of it. ``None`` if not known, as for JSON and enums."""
+    is_list: bool
+    type_name: str
+    emptiness: Emptiness
 
 
 @dataclass(frozen=True)
@@ -83,6 +106,8 @@ class _Prepared:
     types: tuple[int, ...]
     """The type PostgreSQL chose for each value."""
     columns: tuple[str, ...]
+    sources: tuple[tuple[int, int, int], ...]
+    """For each column: its type, and the table and column number it comes from, or 0."""
 
 
 @dataclass(frozen=True)
@@ -114,6 +139,7 @@ class Postgres:
         if problem is not None:  # raised here, so the driver's error is not attached to ours
             raise SetupError(f"Could not connect to the database. {problem}")
         self._last_sql: Optional[str] = None
+        self._remembered: dict[str, list[tuple[Any, ...]]] = {}
         self._answers: dict[tuple[int, ...], Union[_Prepared, _ServerError]] = {}
         version = self._conn.info.server_version
         self.description = f'PostgreSQL {version // 10000}.{version % 10000}, database "{self._conn.info.dbname}"'
@@ -131,6 +157,25 @@ class Postgres:
         """
         try:
             return _TypeCheck(self, query, created, types or ()).run()
+        except psycopg.OperationalError:
+            raise SetupError("The connection to the database was lost.") from None
+
+    def result_columns(self, query: Converted, answer: Answer) -> list[ResultColumn]:
+        """What each result column holds. ``answer``: from ``check``, for a query that is right."""
+        if answer.prepared is None:
+            return []
+        try:
+            check = EmptinessCheck(tokenize(query.sql), self._remember)
+            columns = []
+            for i, (type_number, table, number) in enumerate(answer.prepared.sources):
+                arrives = _ARRIVES.get(type_number) or _ARRIVES.get(_ITEMS.get(type_number, 0))
+                emptiness = check.column(i, len(answer.prepared.sources), table, number)
+                columns.append(
+                    ResultColumn(
+                        answer.prepared.columns[i], arrives, type_number in _ITEMS, self.type_name(type_number), emptiness
+                    )
+                )
+            return columns
         except psycopg.OperationalError:
             raise SetupError("The connection to the database was lost.") from None
 
@@ -159,6 +204,7 @@ class Postgres:
                 return _Prepared(
                     tuple(result.param_type(i) for i in range(result.nparams)),
                     tuple((result.fname(i) or b"").decode("utf-8", "replace") for i in range(result.nfields)),
+                    tuple((result.ftype(i), result.ftable(i), result.ftablecol(i)) for i in range(result.nfields)),
                 )
 
             def read(which: pq.DiagnosticField) -> str:
@@ -294,8 +340,15 @@ class Postgres:
             return "other-schema", "unchecked", _in_other_schema("function", name[-1], sorted({r[0] for r in rows}))
         return "unknown-function", "error", f'function "{shown}" does not exist'
 
+    def _remember(self, query: str, values: tuple[object, ...]) -> list[tuple[Any, ...]]:
+        """Ask the catalogue. Every answer is kept, because many queries in a project use the same tables."""
+        key = query + repr(values)
+        if key not in self._remembered:
+            self._remembered[key] = self._conn.execute(query.encode(), values).fetchall()
+        return self._remembered[key]
+
     def type_name(self, number: int) -> str:
-        return self._column("SELECT format_type(%s::oid, NULL)", (number,))[0]
+        return str(self._remember("SELECT format_type(%s::oid, NULL)", (number,))[0][0])
 
     def _column(self, query: str, values: tuple[object, ...]) -> list[str]:
         return [row[0] for row in self._conn.execute(query.encode(), values)]
@@ -312,7 +365,8 @@ class _TypeCheck:
         self.created = created
         self.types = types
         self.options = [_options(t) for t in types]
-        self.hidden = [i for i, t in enumerate(types) if t is None]
+        # A dict counts as hidden: psycopg only sends it if the app has told it how.
+        self.hidden = [i for i, t in enumerate(types) if t is None or t.name == "dict"]
 
     def run(self) -> Answer:
         first = self._try([o[0] for o in self.options])
@@ -337,7 +391,7 @@ class _TypeCheck:
         wrong = self._text_for_a_number(prepared)
         if wrong:
             return Answer(wrong)
-        return Answer(notes=(*self._fails_for_none(chosen), *self._unchecked(prepared)), columns=prepared.columns)
+        return Answer(notes=(*self._fails_for_none(chosen), *self._unchecked(prepared)), columns=prepared.columns, prepared=prepared)
 
     def _try(self, types: Sequence[int]) -> Union[_Prepared, _ServerError]:
         return self.database.prepare(self.query.sql, tuple(types))
@@ -411,8 +465,15 @@ class _TypeCheck:
 
     def _unchecked(self, prepared: _Prepared) -> list[Finding]:
         findings = []
-        if self.hidden:
-            names = " and ".join(self._name(i) for i in self.hidden)
+        for i, kind in enumerate(self.types):
+            if kind is not None and kind.name == "dict":
+                fix = "[Jsonb(d) for d in ...]" if kind.is_list else "Jsonb(...)"
+                message = f"{self._name(i)} is {kind}, which psycopg cannot send as it is. Use {fix} from psycopg.types.json"
+                findings.append(Finding("needs-jsonb", "warning", message))
+                message = f"the type of {self._name(i)} was not checked, because it depends on how your app sends a dict"
+                findings.append(Finding("type-unchecked", "unchecked", message))
+        names = " and ".join(self._name(i) for i in self.hidden if self.types[i] is None)
+        if names:
             message = f"the type of {names} was not checked, because the code here does not show it"
             findings.append(Finding("type-unchecked", "unchecked", message))
         for i, kind in enumerate(self.types):
