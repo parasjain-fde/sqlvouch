@@ -8,7 +8,6 @@ import pytest
 
 import databases as db
 from conftest import Project
-from steps import step_2
 
 # database: (correct query, broken query, code the broken one must report)
 QUERIES = {
@@ -74,7 +73,6 @@ def test_the_sample_queries_are_what_they_claim(name: str, login: dict[str, Any]
         assert conn.pgconn.prepare(b"", broken.encode()).error_field(ord("C")) == sqlstate
 
 
-@step_2
 @pytest.mark.parametrize("name", QUERIES)
 def test_correct_query_passes(name: str, login: dict[str, Any], empty_project: Project) -> None:
     empty_project.monkeypatch.setenv("DATABASE_URL", db.url(name, **login))
@@ -82,7 +80,6 @@ def test_correct_query_passes(name: str, login: dict[str, Any], empty_project: P
     assert (report.exit_code, report.codes()) == (0, [])
 
 
-@step_2
 @pytest.mark.parametrize("name", QUERIES)
 def test_broken_query_fails(name: str, login: dict[str, Any], empty_project: Project) -> None:
     _, broken, code = QUERIES[name]

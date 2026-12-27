@@ -68,22 +68,30 @@ The checker compares the columns, their types and whether they can be empty with
    - Skip virtual environments (also recognised by their `pyvenv.cfg` file), hidden folders, `build/`, `dist/` and `site-packages`. The report says which folders were skipped.
    - List a `.py` file that cannot be read or parsed as "unchecked", with the reason, and carry on. It does not make the check fail.
 2. Skip strings that are not SQL, so unrelated `execute` methods do not cause false errors. If the first word closely resembles an SQL word (`SELCT`), report "unchecked". This applies only to strings passed to the database calls sqlvouch scans, not to every string in a file.
+   - Follow a variable that is set once, to plain text, in the same function or file. If the query is imported (`from queries import GET_USER`), report "unchecked" and say it comes from another file.
+   - If the query text is completely hidden (`pool.execute(job)`), list it as "unchecked" only when the file imports a database driver.
+   - If the file imports no database driver, require the shape of SQL (`SELECT ... FROM`, `INSERT INTO`, `UPDATE ... SET`, `DELETE FROM`), so English such as `select tool` is not reported.
+   - The report ends with a count of the `execute`/`fetch` calls that were skipped and not listed, so nothing disappears silently. The result line also counts warnings. If no SQL was found, it says so, and never "all passed".
 3. Report SQL built at runtime as "unchecked", not as a failure. Do the same when a file imports another database driver (psycopg2, sqlite3, MySQL) and it is not clear which driver a call uses.
 4. Prepare and describe each statement (psycopg `pgconn.prepare` and `describe_prepared`). **Never execute the user's query.** Use a separate, short read-only transaction for each query and roll it back, so one bad query cannot affect the next. If PostgreSQL cannot work out the type of a value, report "unchecked" unless the value types are visible in the code.
+   - The same goes for other type errors in a query that has values, because some correct queries fail when they are only prepared. `UPDATE users SET id = CASE WHEN id = 1 THEN %s ELSE %s END` runs in psycopg with numbers, but PostgreSQL first takes the values for text. This covers SQLSTATE 42P18, 42P08, 42725, 42804 and 42883. A function name that does not exist is still an error, and so is a type error in a query without values.
+   - Wait at most 5 seconds for a locked table, then report "unchecked".
+   - If the values passed are not visible (`execute(query, params)`), check the SQL and report "partial".
+   - A missing table is "unchecked", not an error, when the project's own code creates it, or when it exists in another schema. Name that schema in the message.
 5. Work out whether a result column can be empty, including after outer joins (`pg_attribute` plus `EXPLAIN (GENERIC_PLAN)` without `ANALYZE`). Fail only when sure; otherwise say "unknown" (for example, a view, or a column that `WHERE` keeps from being empty). `count(*)` is never empty.
 6. Turn `:name` into the driver's style, ignoring colons in strings, comments, quoted identifiers, dollar-quoted blocks and `::` casts.
-7. Report all errors in one run, with file and line, in plain English.
+7. Report all errors in one run, with file and line, in plain English. In a query that covers several lines, give the line of the wrong word.
 8. Exit 0 when there are no errors (warnings and "unchecked" also exit 0), 1 on query errors, 2 on setup errors. A missing database address must say exactly what to type.
 
 9. Data-changing statements (`INSERT`, `UPDATE`, `DELETE`, `MERGE`) are checked by preparing them only, like reads. Never run them, not even inside a rolled-back transaction.
-10. Schema statements (`ALTER`, `DROP`, `CREATE`, `TRUNCATE`) are reported as "unchecked". Preparing them succeeds even when the table or column does not exist, so it must not count as a pass.
-11. Warn about `UPDATE` or `DELETE` with no `WHERE`.
-12. A comment `# sqlvouch: ignore` silences that line. The report still lists it as "ignored by comment".
-13. Read settings from `[tool.sqlvouch]` in `pyproject.toml`. Version 0.1 has one setting, `exclude`: extra folders to skip. The database address is not allowed there, because that file is usually committed and the address may contain a password.
+10. Only statements that read or change rows are checked (`SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `WITH`, `VALUES`, `TABLE`). All others, such as `ALTER`, `DROP`, `CREATE`, `TRUNCATE`, `SET` and `COPY`, are reported as "unchecked". Preparing them succeeds even when the table or column does not exist, so it must not count as a pass.
+11. Warn about `UPDATE` or `DELETE` with no `WHERE`. A `WHERE` inside a subquery, text or a comment does not count.
+12. A comment `# sqlvouch: ignore` silences that line. The report still lists it as "ignored by comment". The comment works on any line of the call or of the query text.
+13. Read settings from `[tool.sqlvouch]` in `pyproject.toml`. Version 0.1 has one setting, `exclude`: extra folders to skip. The database address is not allowed there, because that file is usually committed and the address may contain a password. An unknown setting is a setup error that names it.
 14. `--format json` gives machine-readable results with a stable error code for each problem.
 15. Never print the database password, including in driver error messages. The documentation tells users to point `check` at a development or test database. Only `preflight` and `apply` are meant for production.
 
-Also expose `check_sql(query_text, database_url)` as a public function that returns structured results.
+Also expose `check_sql(query_text, database_url)` as a public function that returns structured results. It accepts `:name`, `%s`, `%(name)s` and `$1`; a query that mixes them is "unchecked".
 
 ## 5. Acceptance tests
 Test database: `users(id serial primary key, name text not null, email text)` and `orders(id serial primary key, user_id int not null references users, total numeric not null)`.

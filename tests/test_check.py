@@ -14,9 +14,6 @@ import pytest
 import databases as db
 from conftest import Project
 from sqlvouch import check_sql
-from steps import step_2
-
-pytestmark = step_2
 
 
 def rows() -> list[Any]:
@@ -75,11 +72,46 @@ def test_wrong_value_name_fails(project: Project) -> None:
     assert (report.exit_code, report.codes()) == (1, ["wrong-value-name"])
 
 
-def test_asyncpg_calls_are_checked(project: Project) -> None:
+def test_correct_value_name_passes(project: Project) -> None:
+    report = project.check_query("SELECT id FROM users WHERE id = %(user_id)s", ", {'user_id': 1}")
+    assert (report.exit_code, report.only["status"]) == (0, "pass")
+
+
+@pytest.mark.parametrize(
+    ("rows_to_insert", "expected"),
+    [("[('Asha', 'a@example.com'), ('Ravi', None)]", (0, [])), ("[('Asha',)]", (1, ["wrong-value-count"]))],
+    ids=["right", "too few"],
+)
+def test_executemany_checks_each_row_of_values(
+    project: Project, rows_to_insert: str, expected: tuple[int, list[str]]
+) -> None:
+    before = rows()
     report = project.check(
-        "import asyncpg\n\nasync def work(conn):\n    await conn.fetchrow('SELECT totl FROM orders WHERE id = $1', 1)\n"
+        "import psycopg\n\ndef work(cur):\n"
+        f"    cur.executemany('INSERT INTO users (name, email) VALUES (%s, %s)', {rows_to_insert})\n"
     )
-    assert (report.exit_code, report.codes()) == (1, ["unknown-column"])
+    assert (report.exit_code, report.codes()) == expected
+    assert rows() == before
+
+
+@pytest.mark.parametrize("method", ["execute", "fetch", "fetchrow", "fetchval"])
+@pytest.mark.parametrize(
+    ("query", "values", "expected"),
+    [
+        ("SELECT id FROM orders WHERE id = $1", "1", (0, [])),
+        ("SELECT totl FROM orders WHERE id = $1", "1", (1, ["unknown-column"])),
+        ("SELECT id FROM orders WHERE id = $1 AND user_id = $2", "1", (1, ["wrong-value-count"])),
+        ("SELECT id FROM orders WHERE id = $1", "1, 2", (1, ["wrong-value-count"])),
+    ],
+    ids=["right", "misspelled column", "too few", "too many"],
+)
+def test_asyncpg_calls_are_checked(
+    project: Project, method: str, query: str, values: str, expected: tuple[int, list[str]]
+) -> None:
+    report = project.check(
+        f"import asyncpg\n\nasync def work(conn):\n    return await conn.{method}({query!r}, {values})\n"
+    )
+    assert (report.exit_code, report.codes()) == expected
 
 
 def test_all_broken_queries_are_reported_and_do_not_affect_each_other(project: Project) -> None:
@@ -135,7 +167,7 @@ def test_other_drivers_are_unchecked(project: Project, driver: str, query: str) 
 
 def test_schema_change_is_unchecked(project: Project) -> None:
     report = project.check_query("ALTER TABLE no_such_table ADD COLUMN x int")
-    assert (report.exit_code, report.only["status"], report.codes()) == (0, "unchecked", ["schema-statement"])
+    assert (report.exit_code, report.only["status"], report.codes()) == (0, "unchecked", ["statement-not-checkable"])
 
 
 def test_ignore_comment_is_listed_but_not_an_error(project: Project) -> None:
@@ -188,7 +220,7 @@ def test_json_report(project: Project) -> None:
     exit_code, out, _ = project.run("--format", "json")
     report = json.loads(out)
     assert exit_code == 1
-    assert report["summary"] == {"pass": 0, "partial": 0, "fail": 1, "unchecked": 0, "ignored": 0}
+    assert report["summary"] == {"pass": 0, "partial": 0, "fail": 1, "unchecked": 0, "ignored": 0, "warnings": 0}
     (result,) = report["results"]
     assert (result["file"], result["line"], result["status"]) == ("app.py", 3, "fail")
     (finding,) = result["findings"]

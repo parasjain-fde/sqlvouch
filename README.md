@@ -2,7 +2,23 @@
 
 **sqlvouch checks your SQL before your code runs.** PostgreSQL first, more databases planned.
 
-**Status: in development. Nothing works yet, and nothing is released.** The package layout and the tests exist; the checker comes next.
+**Status: in development, not released.** `sqlvouch check` works in this repository. The helpers and `returns=` are not built yet.
+
+## Check your code
+Set the address of a development or test database, then run the check in your project folder:
+
+```
+$env:DATABASE_URL = "postgresql://user@localhost/app"     # PowerShell
+export DATABASE_URL="postgresql://user@localhost/app"     # macOS, Linux
+sqlvouch check
+```
+
+It reads the SQL in your Python files (psycopg 3 and asyncpg) and asks PostgreSQL to prepare each query. It never runs them. Add `--format json` for machine-readable results, or `# sqlvouch: ignore` to silence a line. To skip more folders, add this to `pyproject.toml`:
+
+```
+[tool.sqlvouch]
+exclude = ["old", "scripts/tmp"]
+```
 
 ## What a passing check will not prove
 - **That your app has permission to run the query.** PostgreSQL checks table permissions when a query runs, not when it is prepared, and sqlvouch never runs your query.

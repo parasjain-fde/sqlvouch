@@ -50,6 +50,8 @@ class Report:
 
     exit_code: int
     results: list[dict[str, Any]]
+    skipped_folders: list[str]
+    skipped_calls: int
     text: str
 
     @property
@@ -70,17 +72,23 @@ class Project:
     capsys: pytest.CaptureFixture[str]
 
     def write(self, code: str, name: str = "app.py") -> None:
-        (self.folder / name).write_text(code, encoding="utf-8")
+        path = self.folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(code, encoding="utf-8")
 
     def run(self, *args: str) -> tuple[int, str, str]:
         exit_code = main(["check", *args])
         out, err = self.capsys.readouterr()
         return exit_code, out, err
 
+    def check_folder(self) -> Report:
+        exit_code, out, _ = self.run("--format", "json")
+        data = json.loads(out)
+        return Report(exit_code, data["results"], data["skipped_folders"], data["skipped_calls"], out)
+
     def check(self, code: str) -> Report:
         self.write(code)
-        exit_code, out, _ = self.run("--format", "json")
-        return Report(exit_code, json.loads(out)["results"], out)
+        return self.check_folder()
 
     def check_query(self, query: str, args: str = "") -> Report:
         """Check one plain psycopg call, with no sqlvouch import."""

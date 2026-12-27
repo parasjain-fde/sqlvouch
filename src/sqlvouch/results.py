@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
 Level = Literal["error", "warning", "unchecked"]
 Status = Literal["pass", "partial", "fail", "unchecked", "ignored"]
+
+
+class SetupError(Exception):
+    """The check could not start or finish. The message never contains a password."""
 
 
 @dataclass(frozen=True)
@@ -32,3 +37,13 @@ class QueryResult:
 
     status: Status
     findings: tuple[Finding, ...] = ()
+
+
+def unchecked(code: str, message: str) -> QueryResult:
+    return QueryResult("unchecked", (Finding(code, "unchecked", message),))
+
+
+def checked(findings: Sequence[Finding]) -> QueryResult:
+    levels = {f.level for f in findings}
+    status: Status = "fail" if "error" in levels else "partial" if "unchecked" in levels else "pass"
+    return QueryResult(status, tuple(findings))
