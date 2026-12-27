@@ -2,7 +2,7 @@
 
 A migration changes the tables of a database. The code that uses them may still expect the old ones. This example shows which older queries break, and what sqlvouch says about each.
 
-**This is not a measurement of real projects.** We wrote the queries and migrations ourselves, for made-up databases, and we knew what sqlvouch can check. Your own code may give very different numbers.
+**This is not a measurement of real projects.** The queries and migrations were written for this example, for made-up databases, knowing what sqlvouch can check. Your own code may give very different numbers.
 
 ## Results
 
