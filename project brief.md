@@ -1,0 +1,216 @@
+# sqlvouch: project brief
+
+**sqlvouch checks your SQL before your code runs.** PostgreSQL first, more databases planned.
+
+## 1. The goal
+A developer should get value in five minutes without learning anything new. Everything beyond that is optional and added one small step at a time.
+
+sqlvouch is not an ORM or a query builder.
+
+## 2. Three levels of use
+
+### Level 1: check the code you already have (no changes)
+```
+pip install sqlvouch
+export DATABASE_URL=postgresql://localhost/app
+sqlvouch check
+```
+It scans the current folder for SQL strings passed to `execute`, `executemany`, `fetch`, `fetchrow` and `fetchval` (psycopg `%s` and `%(name)s`, asyncpg `$1`).
+
+It reports SQL syntax errors, unknown tables and columns, and a wrong number or wrong names of values where they are visible in the call.
+
+```
+src/orders.py:31  column "totl" does not exist. Did you mean "total"?
+```
+
+### Level 2: one simple helper
+```python
+from sqlvouch import fetch_one
+
+def get_user(conn, user_id: int):
+    return fetch_one(conn, "SELECT id, name, email FROM users WHERE id = :user_id",
+                     user_id=user_id)
+```
+- `fetch_one` returns a dict or `None`, `fetch_all` returns a list of dicts, `execute` returns the number of rows changed.
+- `conn` is the developer's own psycopg 3 connection. The helpers do not open, commit or close it.
+- Values are sent as driver parameters, never pasted into the SQL.
+- The checker also checks value **types** when it can see them: a literal, or a function argument with a type hint (`user_id: int` above). Otherwise it says "type unchecked".
+
+### Level 3: check what comes back (optional)
+```python
+@dataclass
+class User:
+    id: int
+    name: str
+    email: str | None
+
+user = fetch_one(conn, "SELECT id, name, email FROM users WHERE id = :user_id",
+                 returns=User, user_id=user_id)   # typed as User | None
+```
+The checker compares the columns, their types and whether they can be empty with `User`. mypy and Pyright see the result type. `returns` is therefore a reserved value name.
+
+## 3. Version 0.1 scope
+- Python 3.9 to 3.14 (3.15 once the tests pass on it). 3.9 and 3.10 are past end of life, but many projects still run them
+  - No syntax or standard-library features newer than 3.9 (no `match`; `from __future__ import annotations` for `X | Y` hints)
+  - Use `tomli` below 3.11, where `tomllib` does not exist
+  - On 3.9, pip installs the older psycopg 3.2 series, so use nothing that only 3.3 has
+  - CI runs the tests on every supported version
+- PostgreSQL 16 or later
+- Helpers: psycopg 3, not async. The checker also reads asyncpg calls.
+- `returns=`: a dataclass or a single scalar type
+- MIT license, fully type hinted
+
+## 4. What the checker must do
+1. Scan files with `ast`. Never import or run the user's code.
+2. Skip strings that are not SQL, so unrelated `execute` methods do not cause false errors.
+3. Report SQL built at runtime as "unchecked", not as a failure.
+4. Prepare and describe each statement (psycopg `pgconn.prepare` and `describe_prepared`). **Never execute the user's query.** Use a read-only transaction and roll it back.
+5. Work out whether a result column can be empty, including after outer joins (`pg_attribute` plus `EXPLAIN (GENERIC_PLAN)` without `ANALYZE`). If unsure, say "unknown". `count(*)` is never empty.
+6. Turn `:name` into the driver's style, ignoring colons in strings, comments, quoted identifiers, dollar-quoted blocks and `::` casts.
+7. Report all errors in one run, with file and line, in plain English.
+8. Exit 0 when everything passes, 1 on query errors, 2 on setup errors. A missing database address must say exactly what to type.
+
+9. Data-changing statements (`INSERT`, `UPDATE`, `DELETE`, `MERGE`) are checked by preparing them only, like reads. Never run them, not even inside a rolled-back transaction.
+10. Schema statements (`ALTER`, `DROP`, `CREATE`, `TRUNCATE`) are reported as "unchecked". Preparing them succeeds even when the table or column does not exist, so it must not count as a pass.
+11. Warn about `UPDATE` or `DELETE` with no `WHERE`.
+12. A comment `# sqlvouch: ignore` silences that line.
+13. Read settings from `[tool.sqlvouch]` in `pyproject.toml`.
+14. `--format json` gives machine-readable results with a stable error code for each problem.
+15. Never print the database password, including in driver error messages. The documentation tells users to point `check` at a development or test database. Only `preflight` and `apply` are meant for production.
+
+Also expose `check_sql(query_text, database_url)` as a public function that returns structured results.
+
+## 5. Acceptance tests
+Test database: `users(id serial primary key, name text not null, email text)` and `orders(id serial primary key, user_id int not null references users, total numeric not null)`.
+
+| Case | Expected |
+|---|---|
+| Correct query | Pass |
+| Misspelled column, in SELECT and in UPDATE | Fail, suggest the right name |
+| Misspelled table | Fail |
+| Plain `execute` with a broken query, no sqlvouch import | Fail |
+| Too few or too many values | Fail |
+| `user_id: str` where the database needs `int` | Fail |
+| `:user_id` query | Passes the check **and** runs |
+| `numeric` column declared as `str` | Fail |
+| Nullable or LEFT JOIN column declared as not empty | Fail |
+| Result columns do not match `returns` | Fail |
+| `SELECT count(*)` with `returns=int` | Pass |
+| Three broken queries in one project | All three reported |
+| `execute` on an object that is not a database | Ignored |
+| `UPDATE` and `DELETE` checked | Data unchanged |
+| `DELETE` with no `WHERE` | Warning |
+| `ALTER` on a table that does not exist | "Unchecked", never "Pass" |
+| Line with `# sqlvouch: ignore` | Not reported |
+| `--format json` | Valid JSON with error codes |
+| Connection failure | Password not shown |
+
+## 6. What sqlvouch focuses on
+Checking code you already have without changing it, checking the values going in, and reporting every problem in one run, including what could not be checked.
+
+## 7. Later, not now
+Section 13 gives the version for each item. In order: SQL in `.sql` files and SQLAlchemy `text()`; offline checking; warnings for SQL glued together from text; MySQL, SQLite, SQL Server; editor extension; slow-query and index hints. Also: testing schema changes on a throwaway copy. Sections 8, 9 and 13 come before this list.
+
+Also later: async helpers, enums and other custom types, sample rows, pydantic and `TypedDict`, t-strings. Keep database-specific code behind one adapter interface so these can be added.
+
+## 8. Preflight checks (after 0.1, do not start before it ships)
+`sqlvouch preflight` checks a data or schema change against the real data before someone runs it. Table structure alone is not enough.
+
+| Change | Check first |
+|---|---|
+| `UPDATE`, `INSERT` | Rows affected, duplicates, missing parent records, `NOT NULL` and `CHECK` violations |
+| `DELETE` | Dependent rows and cascading deletes |
+| Add `NOT NULL`, `UNIQUE` or a foreign key | Existing rows that already break it |
+| Change a column type | Existing values that cannot be converted |
+| Drop or rename | Dependent views and foreign keys, and queries in the code that use it |
+
+Also list triggers on the affected tables and warn about locks.
+
+Results: **will fail**, **risky**, **no problem found** or **can't check**. Never "will pass": data can change before the change runs.
+
+- **0.2:** simple `UPDATE`, `DELETE`, `INSERT` on PostgreSQL.
+- **0.3:** `ALTER` and `DROP` on PostgreSQL. SQLTy and Squawk cover some migration risks; our focus is the actual data.
+
+Safety rules:
+- `preflight` never runs the change itself, not even with a rollback.
+- Read-only transaction with a statement timeout.
+- Runs only when asked for. Shows counts, never row data.
+- Do not run user-supplied functions while checking; if a condition calls one, answer "can't check".
+- Tell users to take a backup before the real change.
+
+## 9. Rehearsal and guarded apply (after preflight)
+PostgreSQL first. These are the only commands that run a change. `check` and `preflight` never do.
+
+### `sqlvouch rehearse`
+- Runs the change on a development database or a fresh copy of production, never on production itself.
+- Refuses unless the user marks that database as safe to run on.
+- One transaction, `SET CONSTRAINTS ALL IMMEDIATE`, then an explicit rollback.
+- Saves a report: the exact statement and values, errors, time taken, rows changed.
+
+### `sqlvouch apply`
+- The guarded run on production. Needs a passing rehearsal report for the same statement and values, plus the user's typed confirmation.
+- One transaction with `lock_timeout` and `statement_timeout`, and `SET CONSTRAINTS ALL IMMEDIATE`.
+- For data changes, commits only if there is no error and the row count matches the expected number. That number comes from a rehearsal on a fresh copy of production. A development database's count is never used: without a fresh copy, the developer must state the expected number, with the preflight count as a guide. Otherwise rolls back.
+- Refuses statements that cannot run inside a transaction or be rolled back.
+
+Limits to print in every report: a rollback cannot undo emails or outside calls made by functions or triggers; a matching row count does not prove the right rows changed; other users can be blocked briefly; schema changes have no row count to compare.
+
+## 10. README: the recommended flow
+1. `check` your code against a development database.
+2. `rehearse` the change there.
+3. `preflight` it against production (read-only).
+4. `rehearse` it on a fresh copy of production, if you have one.
+5. `apply` it, with a backup taken first.
+
+Mark each command with the version that introduces it. Do not show unreleased commands as available.
+
+### If you do not have access
+| What you have | What you can do | Not covered |
+|---|---|---|
+| Only the schema file or migrations | Load it into a local PostgreSQL and `check` | Anything that depends on real data |
+| No database credentials, but a CI pipeline | The pipeline holds the credentials and runs `check` and `preflight`. You see the report, never the data | Running the change |
+| A colleague with access | They run `preflight` or `rehearse` and share the report | Whatever the report lists as unchecked |
+
+Every report states which database kind it used and what it could not check.
+
+## 11. Build order
+Stop after each step so I can review the design and code.
+1. Package layout, CI with a PostgreSQL service, acceptance tests written first.
+2. Level 1: scanner, describe, report. This alone is usable.
+3. Level 2: `:name` handling and the three helpers.
+4. Level 3: `returns=` and empty-value checks.
+5. README, TestPyPI, then PyPI as 0.1.0.
+6. Demo in `examples/`: an AI agent writes a query and `check_sql` validates it before use.
+
+README opening: the line at the top of this brief, then Level 1. Say that a valid query is not a safe one: a `DELETE` with a wrong but valid `WHERE` passes this check.
+
+## 12. Rules
+- Personal laptop and made-up data only. No employer code or data.
+- Check the name on PyPI again before publishing (`sqlvouch` showed no package on 26 Dec 2026).
+
+## 13. Test generation
+Helps a developer check that a query does what was meant. The tool cannot know the intent, so a person confirms it.
+- Build edge cases from the table structure (no child rows, many child rows, empty values, boundary dates) with made-up rows, only on a database marked as safe, inside a transaction that is rolled back.
+- Flag: rows double-counted by a join, `LEFT JOIN` turned into an inner join by `WHERE`, `NOT IN` with empty values, `LIMIT` without `ORDER BY`, updates that touch no rows or nearly all.
+- Ask the developer whether each surprising result is intended, and save confirmed answers as tests.
+- AI-suggested cases are optional. Never send real data to a model.
+- Hide customer details in reports.
+- Measure it: plant known mistakes in sample queries and publish how many are caught.
+
+## 14. Version plan
+| Version | Name | Delivers |
+|---|---|---|
+| 0.1 | Check | Sections 2 to 5 |
+| 0.2 | Preflight for data changes | Section 8: `UPDATE`, `DELETE`, `INSERT` |
+| 0.3 | Preflight for structure changes | Section 8: `ALTER`, `DROP` |
+| 0.4 | Rehearse and guarded apply | Section 9 |
+| 0.5 | Test generation | Section 13 |
+| 0.6 | Fits more projects | `.sql` files, SQLAlchemy `text()`, offline checking, warnings for glued SQL |
+| 0.7 onward | More databases | MySQL, then SQLite and SQL Server, one release each |
+| 1.0 | Stable | Settled public interface, editor extension, index and slow-query hints |
+
+## 15. Trust requirements (every release)
+1. **Very few false alarms.** Keep a set of correct queries that must all pass. Any false error is a release-blocking bug. When unsure, report "unchecked", not an error.
+2. **Say what was not checked.** Every report, in text and JSON, lists each skipped or partly checked query or item and why. A summary never shows "all passed" without the unchecked count.
+3. **Publish test results, including misses.** For each release, run planted mistakes and correct queries against several made-up schemas (shop, HR, warehouse). Publish caught, missed and false alarms in the repository.
+4. **Test guarded apply very hard before release.** Cover errors, timeouts, lock waits, lost connections before and during commit, row count mismatch, triggers, deferred constraints and statements that cannot be rolled back. Every failure before commit must leave the data unchanged. If the connection drops during commit, report "outcome unknown, check the database", never success or rolled back. Release it as experimental first, after someone else has reviewed the code.
