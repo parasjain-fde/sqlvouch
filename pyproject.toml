@@ -4,21 +4,32 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sqlvouch"
-version = "0.1.0.dev0"
+version = "0.1.0rc1"
 description = "Checks your SQL before your code runs."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
+authors = [{ name = "Paras Jain" }]
 license-files = ["LICENSE"]
 dependencies = [
     "psycopg[binary]>=3.2,<4",
     "tomli>=2; python_version < '3.11'",
 ]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Database",
+    "Topic :: Software Development :: Quality Assurance",
     "Typing :: Typed",
-    # PyPI refuses packages with this line. Remove it in step 5.
+    # PyPI refuses packages with this line. Remove it only when TestPyPI is approved.
     "Private :: Do Not Upload",
 ]
 
@@ -27,12 +38,13 @@ sqlvouch = "sqlvouch.cli:main"
 
 [dependency-groups]
 dev = [
+    "build>=1",
     "pytest>=8",
     "mypy>=1.18; python_version >= '3.10'",
 ]
 
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/tests"]
+include = ["/src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -42,7 +54,7 @@ addopts = "-ra --strict-markers --strict-config"
 # The current mypy cannot target 3.9. Test runs on 3.9 cover that version.
 python_version = "3.10"
 strict = true
-files = ["src", "tests"]
+files = ["src", "tests", "benchmark", "release"]
 
 [[tool.mypy.overrides]]
 # Only installed on Python 3.9 and 3.10.

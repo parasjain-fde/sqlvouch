@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from difflib import get_close_matches
 from itertools import islice, product
 from typing import Any, Optional, Union
@@ -27,6 +27,8 @@ ADDRESS_HELP = "It should look like postgresql://user@localhost/app."
 _CODES = {"42601": "syntax-error", "42702": "ambiguous-column"}
 # PostgreSQL says these when it cannot match types. Without the values, that may be a false alarm.
 _TYPE_ERRORS = {"42P18", "42P08", "42725", "42804", "42883"}
+# The same value written twice counts as two different ones here, but not when it is part of the text.
+_GROUPING_ERRORS = {"42803", "42P10"}
 
 # PostgreSQL's fixed numbers for its own types: (one value, a list of them).
 _INT2, _INT4, _INT8, _NUMERIC, _FLOAT8 = (21, 1005), (23, 1007), (20, 1016), (1700, 1231), (701, 1022)
@@ -77,6 +79,8 @@ class Problem:
 
     finding: Finding
     position: Optional[int] = None
+    depends_on_cursor: bool = False
+    """The query may still be right if the values are put into its text, as ClientCursor does."""
 
 
 @dataclass(frozen=True)
@@ -86,6 +90,8 @@ class Answer:
     problem: Optional[Problem] = None
     notes: tuple[Finding, ...] = ()
     """Smaller things about the values, when the query itself is right."""
+    helper_notes: tuple[Finding, ...] = ()
+    """More of them, only worth showing for the helpers. Plain calls often show no types at all."""
     columns: Optional[tuple[str, ...]] = None
     """The names of the result columns. ``None`` if the query is wrong."""
     prepared: Optional[_Prepared] = None
@@ -234,7 +240,13 @@ class Postgres:
             name = ()  # the error is about something else near this place, so use PostgreSQL's own words
         code, level, message = self._describe(error, name, tokens, query, created)
         position = None if error.position is None else query.original_position(error.position)
-        return Problem(Finding(code, level, message), position)
+        in_place_of_value = code == "syntax-error" and error.message.endswith(f'at or near "{_value_at(tokens, error)}"')
+        depends = bool(query.written) and (
+            code in ("unknown-value-type", "wrong-types")
+            or error.state in _GROUPING_ERRORS
+            or (in_place_of_value and not _in_list_hint(tokens, error.position or 0, query.written))
+        )
+        return Problem(Finding(code, level, message), position, depends)
 
     def _describe(
         self, error: _ServerError, name: tuple[str, ...], tokens: Sequence[Token], query: Converted,
@@ -380,7 +392,7 @@ class _TypeCheck:
             if not fine_without and problem.finding.code != "unknown-value-type":
                 return Answer(problem)
             message = f"this depends on the types of the values: {first.message}"
-            problem = Problem(Finding("unknown-value-type", "unchecked", message), problem.position)
+            problem = Problem(Finding("unknown-value-type", "unchecked", message), problem.position, True)
         found, complete = self._first_that_works(self.options)
         if found is None:
             assert isinstance(first, _ServerError)
@@ -391,7 +403,9 @@ class _TypeCheck:
         wrong = self._text_for_a_number(prepared)
         if wrong:
             return Answer(wrong)
-        return Answer(notes=(*self._fails_for_none(chosen), *self._unchecked(prepared)), columns=prepared.columns, prepared=prepared)
+        needs_jsonb, helper_notes = self._hidden_types()
+        notes = (*self._fails_for_none(chosen), *needs_jsonb, *self._text_that_may_not_fit(prepared))
+        return Answer(None, notes, tuple(helper_notes), prepared.columns, prepared)
 
     def _try(self, types: Sequence[int]) -> Union[_Prepared, _ServerError]:
         return self.database.prepare(self.query.sql, tuple(types))
@@ -430,14 +444,15 @@ class _TypeCheck:
                     name = self.database.type_name(needed)
                     text = f"the type of {self._name(i)} was not checked, because {name} is a custom type"
                     return Problem(Finding("type-unchecked", "unchecked", text), self._position(i))
-                return self._mismatch(i, f"is {_shown(kind)}, but the query needs {self.database.type_name(needed)}")
+                wrong = self._mismatch(i, f"is {_shown(kind)}, but the query needs {self.database.type_name(needed)}")
+                return replace(wrong, depends_on_cursor=True)
         if error.state == "42P18":
             for i, kind in enumerate(self.types):
                 if kind and error.message.endswith(f"${i + 1}"):
                     message = f"PostgreSQL cannot tell the type of {self._name(i)}. {self._write_type(i, kind)}"
-                    return Problem(Finding("unknown-value-type", "error", message), self._position(i))
+                    return Problem(Finding("unknown-value-type", "error", message), self._position(i), True)
         position = None if error.position is None else self.query.original_position(error.position)
-        return Problem(Finding("type-mismatch", "error", f"the types do not fit: {error.message}"), position)
+        return Problem(Finding("type-mismatch", "error", f"the types do not fit: {error.message}"), position, True)
 
     def _text_for_a_number(self, prepared: _Prepared) -> Optional[Problem]:
         for i, kind in enumerate(self.types):
@@ -463,19 +478,24 @@ class _TypeCheck:
                 findings.append(Finding("fails-for-none", "warning", message))
         return findings
 
-    def _unchecked(self, prepared: _Prepared) -> list[Finding]:
-        findings = []
+    def _hidden_types(self) -> tuple[list[Finding], list[Finding]]:
+        """Warnings about dict values, and which types were not checked."""
+        warnings, findings = [], []
         for i, kind in enumerate(self.types):
             if kind is not None and kind.name == "dict":
                 fix = "[Jsonb(d) for d in ...]" if kind.is_list else "Jsonb(...)"
                 message = f"{self._name(i)} is {kind}, which psycopg cannot send as it is. Use {fix} from psycopg.types.json"
-                findings.append(Finding("needs-jsonb", "warning", message))
+                warnings.append(Finding("needs-jsonb", "warning", message))
                 message = f"the type of {self._name(i)} was not checked, because it depends on how your app sends a dict"
                 findings.append(Finding("type-unchecked", "unchecked", message))
         names = " and ".join(self._name(i) for i in self.hidden if self.types[i] is None)
         if names:
             message = f"the type of {names} was not checked, because the code here does not show it"
             findings.append(Finding("type-unchecked", "unchecked", message))
+        return warnings, findings
+
+    def _text_that_may_not_fit(self, prepared: _Prepared) -> list[Finding]:
+        findings = []
         for i, kind in enumerate(self.types):
             needed = prepared.types[i]
             fine = _TEXT_LISTS if kind and kind.is_list else _TEXTS
@@ -539,6 +559,11 @@ def _is_number(text: str, whole: bool) -> bool:
     except ValueError:
         return False
     return True
+
+
+def _value_at(tokens: Sequence[Token], error: _ServerError) -> Optional[str]:
+    """The value, such as ``$1``, at the place of the error."""
+    return next((t.text for t in tokens if t.kind == "dollar" and t.start == error.position), None)
 
 
 def _in_list_hint(tokens: Sequence[Token], position: int, written: Sequence[str]) -> Optional[str]:

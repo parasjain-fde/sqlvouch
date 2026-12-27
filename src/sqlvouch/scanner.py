@@ -93,6 +93,7 @@ class FileScan:
     skipped_calls: int = 0
     scope: Scope = field(default_factory=lambda: Scope(None))
     """The names at the top level of the file."""
+    tree: ast.Module = field(default_factory=lambda: ast.Module(body=[], type_ignores=[]))
 
 
 def scan_file(path: Path) -> FileScan:
@@ -138,7 +139,7 @@ class _Scanner:
             pass  # ast could read the file; only exact line numbers and comments are lost
 
     def scan(self) -> FileScan:
-        result = FileScan()
+        result = FileScan(tree=self.tree)
         self._visit(self.tree, result.scope)
         for node, scope in self.found:
             helper = HELPERS.get(scope.full_name(node.func) or "")

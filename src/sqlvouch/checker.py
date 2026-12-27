@@ -7,6 +7,7 @@ from dataclasses import replace
 from typing import Optional, Protocol
 
 from sqlvouch import sqltext
+from sqlvouch.appsetup import AppSetup
 from sqlvouch.postgres import Answer, Postgres, ResultColumn
 from sqlvouch.resulttypes import Hint, ResultType
 from sqlvouch.results import Finding, QueryResult, checked, unchecked
@@ -33,6 +34,9 @@ BUILT_AT_RUNTIME = unchecked("built-at-runtime", "the query is built while the p
 OTHER_DRIVER = unchecked(
     "other-driver", "this file imports another database library, and it is not clear which one this call uses"
 )
+
+
+NO_SETUP = AppSetup()
 
 
 def check_sql(query_text: str, database_url: str) -> QueryResult:
@@ -66,7 +70,8 @@ def check_sql(query_text: str, database_url: str) -> QueryResult:
 
 
 def check_call(
-    database: Database, call: Call, created: Collection[str], returns: Optional[ResultType] = None
+    database: Database, call: Call, created: Collection[str], returns: Optional[ResultType] = None,
+    setup: AppSetup = NO_SETUP,
 ) -> tuple[QueryResult, int]:
     """Check one call from a Python file. Also returns the line to show."""
     if call.ignored:
@@ -85,7 +90,7 @@ def check_call(
     numbered = sqltext.highest_dollar(sqltext.tokenize(text))
     findings: list[Finding] = []
     if call.style == "helper":
-        return _check_helper(database, call, text, created, returns)
+        return _check_helper(database, call, text, created, returns, setup)
     if call.style == "asyncpg":
         query = Converted(text)
         findings += _compare_values(call.values, numbered, None)
@@ -103,11 +108,11 @@ def check_call(
                 return unchecked("values-not-visible", f"if values are passed here, {error}"), call.line
             return checked([Finding("bad-placeholder", "error", str(error))]), call.line
         findings += _compare_values(call.values, len(query.written), query.names)
-    return _ask(database, query, created, findings, call)
+    return _ask(database, query, created, findings, call, setup=setup)
 
 
 def _check_helper(
-    database: Database, call: Call, text: str, created: Collection[str], returns: Optional[ResultType]
+    database: Database, call: Call, text: str, created: Collection[str], returns: Optional[ResultType], setup: AppSetup
 ) -> tuple[QueryResult, int]:
     if call.missing_position:
         message = f"write the connection and the query first, without names: {call.helper}(conn, query, ...)"
@@ -123,7 +128,7 @@ def _check_helper(
         findings = [_wrong_name("pass values by name, such as user_id=5")]
     elif hidden and any(t.kind == "colon" for t in tokens):
         findings = _compare_values(call.values, 0, None)
-    return _ask(database, sqltext.convert_colons(text, tokens), created, findings, call, returns)
+    return _ask(database, sqltext.convert_colons(text, tokens), created, findings, call, returns, setup)
 
 
 def _check_without_values(
@@ -141,7 +146,7 @@ def _check_without_values(
 
 def _ask(
     database: Database, query: Converted, created: Collection[str], findings: Sequence[Finding],
-    call: Optional[Call] = None, returns: Optional[ResultType] = None,
+    call: Optional[Call] = None, returns: Optional[ResultType] = None, setup: AppSetup = NO_SETUP,
 ) -> tuple[QueryResult, int]:  # fmt: skip
     line = call.line if call else 1
     try:
@@ -154,10 +159,16 @@ def _ask(
     answer = Answer()
     row = None
     for row, types in _types(query, call, findings):
-        answer = database.check(query, created, types)
-        if answer.problem or answer.notes:
+        current = database.check(query, created, types)
+        if current.problem or not (answer.notes or answer.helper_notes):
+            answer = current
+        if current.problem:
             break
+    # The helpers always use a normal cursor.
+    client_cursor = setup.client_cursor if call and call.style == "psycopg" else None
     problem = answer.problem
+    if problem and client_cursor and problem.depends_on_cursor and problem.finding.level == "error":
+        problem = replace(problem, finding=_depends_on_cursor(problem.finding, client_cursor))
     if problem is not None:
         if row:
             problem = replace(problem, finding=replace(problem.finding, message=f"{problem.finding.message} (row {row})"))
@@ -168,11 +179,19 @@ def _ask(
         findings = [problem.finding, *findings]
     mistakes = _result_mistakes(call, answer.columns)
     if returns and answer.columns and not mistakes:
-        mistakes = _compare_returns(returns, database.result_columns(query, answer), call is not None and call.helper == "fetch_one")
+        mistakes = _compare_returns(returns, database.result_columns(query, answer), call is not None and call.helper == "fetch_one", setup)
     findings = [*findings, *mistakes, *_missing_where(query.sql)]
-    is_helper = call is not None and call.style == "helper"
-    findings += [n for n in answer.notes if is_helper or n.level != "unchecked"]
+    for note in answer.notes:
+        fails_for_none = note.code == "fails-for-none"
+        findings.append(_depends_on_cursor(note, client_cursor) if client_cursor and fails_for_none else note)
+    if call and call.style == "helper":
+        findings += answer.helper_notes
     return checked(findings), line
+
+
+def _depends_on_cursor(finding: Finding, place: str) -> Finding:
+    message = f"{finding.message}. This may still be right, because your code uses ClientCursor ({place})"
+    return Finding("depends-on-cursor", "unchecked", message)
 
 
 def _types(
@@ -205,7 +224,7 @@ def _result_mistakes(call: Optional[Call], columns: Optional[Sequence[str]]) -> 
 _ALSO_FITS = {("int", "float"), ("bool", "int"), ("bool", "float"), ("datetime", "date")}
 
 
-def _compare_returns(returns: ResultType, columns: Sequence[ResultColumn], only_one: bool) -> list[Finding]:
+def _compare_returns(returns: ResultType, columns: Sequence[ResultColumn], only_one: bool, setup: AppSetup) -> list[Finding]:
     """Compare what the query gives with what ``returns=`` declares."""
     if returns.kind == "wrong":
         message = f"returns={returns.name} does not work. Use a dataclass, or a single type such as int or str"
@@ -218,7 +237,7 @@ def _compare_returns(returns: ResultType, columns: Sequence[ResultColumn], only_
             message = f"returns={returns.name} needs one column, but the query gives {len(columns)}"
             return [Finding("result-columns-mismatch", "error", message)]
         # fetch_one already says that it may give None.
-        return _compare_column(replace(returns.hint, allows_none=only_one), columns[0], f"returns={returns.name}", f"returns= expects {returns.hint}")
+        return _compare_column(replace(returns.hint, allows_none=only_one), columns[0], f"returns={returns.name}", f"returns= expects {returns.hint}", setup)
 
     fields = dict(returns.fields)
     names = [c.name for c in columns]
@@ -227,11 +246,11 @@ def _compare_returns(returns: ResultType, columns: Sequence[ResultColumn], only_
     for column in columns:
         if column.name in fields:
             place = f"{returns.name}.{column.name}"
-            findings += _compare_column(fields[column.name], column, place, f"{place} is {fields[column.name]}")
+            findings += _compare_column(fields[column.name], column, place, f"{place} is {fields[column.name]}", setup)
     return findings
 
 
-def _compare_column(hint: Hint, column: ResultColumn, place: str, expected: str) -> list[Finding]:
+def _compare_column(hint: Hint, column: ResultColumn, place: str, expected: str, setup: AppSetup) -> list[Finding]:
     """``place`` and ``expected``: how messages name the declared type, and what they say about it."""
     if hint.anything:
         return []
@@ -240,7 +259,11 @@ def _compare_column(hint: Hint, column: ResultColumn, place: str, expected: str)
     if hint.name is None and not hint.is_list:
         message = f"the type of {place} was not compared, because it is not a type sqlvouch knows"
         return [Finding("type-unchecked", "unchecked", message)]
-    if column.arrives is None:
+    loader = setup.loader_for(column.type_name)
+    if loader:
+        message = f"{shown} was not compared with {place}, because your code changes how psycopg reads {column.type_name} (register_loader, {loader})"  # fmt: skip
+        findings.append(Finding("type-unchecked", "unchecked", message))
+    elif column.arrives is None:
         message = f"{shown} has the type {column.type_name}, which sqlvouch does not compare with {place}"
         findings.append(Finding("type-unchecked", "unchecked", message))
     elif hint.is_list != column.is_list or (

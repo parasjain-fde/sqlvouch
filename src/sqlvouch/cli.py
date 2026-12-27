@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 from sqlvouch import sqltext
+from sqlvouch.appsetup import find_setup
 from sqlvouch.checker import Database, check_call
 from sqlvouch.postgres import Postgres
 from sqlvouch.project import find_files, read_exclude
@@ -91,15 +92,16 @@ def check_folder(folder: Path, exclude: set[str], database: Database) -> Report:
             result = unchecked("unreadable-file", f"this file was not checked: {error}")
             unreadable.append(Located(name, error.line, result, is_query=False))
 
-    # Read every file first: one file may create a table that another one uses.
+    # Read every file first: one file may create a table, or set up the connection, that another one uses.
     texts = [call.text.value for _, scan in scans for call in scan.calls if call.text]
     created = {name for text in texts for name in sqltext.created_names(sqltext.tokenize(text))}
     result_types = ResultTypes({path: scan.scope for path, scan in scans}, folder)
+    setup = find_setup({path.relative_to(folder).as_posix(): scan.tree for path, scan in scans})
     for path, scan in scans:
         name = path.relative_to(folder).as_posix()
         report.skipped_calls += scan.skipped_calls
         for call in scan.calls:
-            result, line = check_call(database, call, created, result_types.read(call.returns, path))
+            result, line = check_call(database, call, created, result_types.read(call.returns, path), setup)
             report.results.append(Located(name, line, result))
     report.results = sorted(report.results + unreadable, key=lambda r: (r.file, r.line))
     return report

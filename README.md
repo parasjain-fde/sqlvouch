@@ -2,7 +2,13 @@
 
 **sqlvouch checks your SQL before your code runs.** PostgreSQL first, more databases planned.
 
-**Status: in development, not released.** `sqlvouch check`, the three helpers and `returns=` work in this repository.
+**Status: getting ready for the first release, 0.1.** It is not on PyPI yet, so the install command below does not work until then.
+
+## Install
+```
+pip install sqlvouch
+```
+You need Python 3.9 or newer, and a PostgreSQL development or test database with your tables in it. sqlvouch is tested on PostgreSQL 16 and 18.
 
 ## Check your code
 Set the address of a development or test database, then run the check in your project folder:
@@ -19,6 +25,25 @@ It reads the SQL in your Python files (psycopg 3 and asyncpg) and asks PostgreSQ
 [tool.sqlvouch]
 exclude = ["old", "scripts/tmp"]
 ```
+
+### If your database needs a password
+**Never write the password into a file of your project,** and leave it out of `DATABASE_URL`. Such files often end up in Git, where others can read them. Use one of these instead:
+
+**1. `PGPASSWORD`, for one terminal window.** These commands ask for the password, so it is not kept in your command history:
+```
+$env:PGPASSWORD = [System.Net.NetworkCredential]::new("", (Read-Host "Password" -AsSecureString)).Password     # PowerShell
+read -rs PGPASSWORD; export PGPASSWORD     # macOS, Linux: type it and press Enter, nothing is shown
+```
+
+**2. A password file in your own user folder,** so you do not have to type it each time. It has one line for each database:
+```
+localhost:5432:app:user:your-password
+```
+- Windows: `%APPDATA%\postgresql\pgpass.conf`
+- macOS, Linux: `~/.pgpass`. Run `chmod 600 ~/.pgpass`, or PostgreSQL ignores the file.
+- Write the host the same way as in `DATABASE_URL`: `localhost` and `127.0.0.1` do not match each other.
+
+On a build server, keep the password in its secret store and pass it as `PGPASSWORD`.
 
 ## The helpers (optional)
 ```python
@@ -60,14 +85,28 @@ total = fetch_one(conn, "SELECT count(*) FROM users", returns=int)
 ## What a passing check will not prove
 - **That your app has permission to run the query.** PostgreSQL checks table permissions when a query runs, not when it is prepared, and sqlvouch never runs your query.
 - **That the query is safe or does what you meant.** A `DELETE` with a wrong but valid `WHERE` passes.
+- **That your data fits.** Broken table rules, duplicate rows and numbers that are too large only show when the query runs.
+
+**When it is not sure, it says so.** Two examples:
+- Text sent to a date, uuid or similar column: only running the query shows whether it fits.
+- Your project uses `psycopg.ClientCursor` or `register_loader`, in any file: these change how values are sent or read, so some type errors become "not sure".
+
+## Test results
+We broke correct queries on made-up databases mechanically, for example with a misspelled name or a value of the wrong type, really ran every one, and compared:
+- **3188 of 3252** queries that fail were caught, 40 were reported as "not sure" and **24 were missed**, all because the rows broke a rule of the table, such as a missing parent row.
+- **53 of 560** queries that work got an error. In 40 of them a value declared `str` was sent where a number is needed, and the text happened to be a number. sqlvouch reports that on purpose. In the other 13, the declared result did not fit the column, but the rows happened to fit.
+- We also wrote 40 difficult cases by hand. sqlvouch missed 15 of them, gave 3 false alarms, was "not sure" about 21 and rightly passed 1.
+
+Most of the broken queries are simple mistakes, so this does not mean it finds 98% of all bugs. `RESULTS.md` in the source repository lists every miss, every false alarm and the known limits.
 
 ## Working on sqlvouch
-You need Python 3.14, PostgreSQL 16 on this computer, and the nine practice databases (see `testbeds/README.md`). From the project folder, with the virtual environment active:
+This part is for the source repository. You need Python 3.14, PostgreSQL 16 on this computer, and the nine practice databases (see `testbeds/README.md`). From the project folder, with the virtual environment active:
 
 ```
 python -m pip install -e . --group dev
 python -m pytest
 python -m mypy
+python benchmark/run.py     # measures again and rewrites RESULTS.md
 ```
 
 The tests log in as `postgres`, using the `PGPASSWORD` environment variable. They:
